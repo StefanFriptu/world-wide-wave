@@ -1,0 +1,737 @@
+---
+// Stylized vector + HTML5 canvas scene: waves breaking with seafoam against a semi-rocky island
+---
+
+<div
+  id="island-scene-root"
+  class="pointer-events-none absolute inset-0 overflow-hidden select-none"
+  aria-hidden="true"
+>
+  <!-- Atmospheric night sky gradient -->
+  <div
+    class="absolute inset-0"
+    style="background:
+      radial-gradient(ellipse 60% 42% at 76% 24%, rgba(56, 189, 248, 0.16) 0%, rgba(15, 31, 51, 0.08) 42%, transparent 72%),
+      radial-gradient(ellipse 48% 36% at 78% 42%, rgba(245, 158, 11, 0.08) 0%, transparent 65%),
+      radial-gradient(ellipse 70% 50% at 22% 18%, rgba(45, 212, 191, 0.06) 0%, transparent 68%),
+      linear-gradient(180deg, #040912 0%, #071221 48%, #091a2e 72%, #050b14 100%);"
+  ></div>
+
+  <!-- Subtle nautical coordinate overlay in upper sky -->
+  <div class="nautical-grid absolute inset-0 opacity-45"></div>
+
+  <!-- Stars + Moon SVG layer -->
+  <svg
+    class="absolute inset-0 h-full w-full"
+    viewBox="0 0 1440 820"
+    preserveAspectRatio="xMidYMid slice"
+    xmlns="http://www.w3.org/2000/svg"
+  >
+    <defs>
+      <radialGradient id="moon-glow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.95" />
+        <stop offset="30%" stop-color="#7dd3fc" stop-opacity="0.32" />
+        <stop offset="65%" stop-color="#0ea5e9" stop-opacity="0.08" />
+        <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0" />
+      </radialGradient>
+      <linearGradient id="horizon-haze" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0" />
+        <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.09" />
+        <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0.14" />
+      </linearGradient>
+    </defs>
+
+    <!-- Distant twinkling starfield -->
+    <g fill="#e2e8f0">
+      <circle cx="118" cy="78" r="1.1" opacity="0.55" />
+      <circle cx="242" cy="142" r="0.9" opacity="0.35" />
+      <circle cx="364" cy="64" r="1.2" opacity="0.45" />
+      <circle cx="488" cy="118" r="0.8" opacity="0.4" />
+      <circle cx="590" cy="52" r="1.1" opacity="0.5" />
+      <circle cx="678" cy="136" r="0.9" opacity="0.3" />
+      <circle cx="772" cy="74" r="1.3" opacity="0.6" />
+      <circle cx="868" cy="128" r="0.9" opacity="0.45" />
+      <circle cx="964" cy="60" r="1.2" opacity="0.55" />
+      <circle cx="1044" cy="176" r="0.9" opacity="0.4" />
+      <circle cx="1162" cy="92" r="1.4" opacity="0.65" />
+      <circle cx="1274" cy="68" r="1.0" opacity="0.5" />
+      <circle cx="1368" cy="148" r="1.1" opacity="0.48" />
+      <circle cx="908" cy="212" r="0.8" opacity="0.32" />
+      <circle cx="1296" cy="228" r="0.9" opacity="0.36" />
+      <circle cx="712" cy="242" r="0.8" opacity="0.28" />
+      <circle cx="526" cy="224" r="0.8" opacity="0.25" />
+      <circle cx="1394" cy="88" r="0.7" opacity="0.42" />
+      <circle cx="1098" cy="116" r="0.8" opacity="0.38" />
+      <circle cx="820" cy="184" r="0.7" opacity="0.34" />
+    </g>
+
+    <!-- Soft compass horizon arcs -->
+    <g stroke="#38bdf8" stroke-opacity="0.06" fill="none">
+      <circle cx="1138" cy="238" r="165" stroke-dasharray="3 9" />
+      <circle cx="1138" cy="238" r="245" stroke-dasharray="2 14" />
+    </g>
+
+    <!-- Moon halo & crisp crescent -->
+    <circle cx="1138" cy="188" r="118" fill="url(#moon-glow)" />
+    <circle cx="1138" cy="188" r="26" fill="#e0f2fe" opacity="0.9" />
+    <circle cx="1149" cy="181" r="22" fill="#071221" opacity="0.78" />
+
+    <!-- Horizon atmospheric mist band -->
+    <rect x="0" y="420" width="1440" height="170" fill="url(#horizon-haze)" />
+  </svg>
+
+  <!-- Far Horizon Wave Canvas (behind island) -->
+  <canvas id="wave-canvas-far" class="absolute inset-0 h-full w-full"></canvas>
+
+  <!-- Semi-Rocky Island & Lighthouse Beacon (crisp layered SVG) -->
+  <svg
+    id="rocky-island-svg"
+    class="absolute inset-0 h-full w-full"
+    viewBox="0 0 1440 820"
+    preserveAspectRatio="xMaxYMax slice"
+    xmlns="http://www.w3.org/2000/svg"
+  >
+    <defs>
+      <linearGradient id="rock-dark" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#17273b" />
+        <stop offset="55%" stop-color="#0d1928" />
+        <stop offset="100%" stop-color="#07101c" />
+      </linearGradient>
+      <linearGradient id="rock-mid" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#223854" />
+        <stop offset="60%" stop-color="#112236" />
+        <stop offset="100%" stop-color="#091321" />
+      </linearGradient>
+      <linearGradient id="rock-rim" x1="0" y1="0" x2="1" y2="0.4">
+        <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34" />
+        <stop offset="55%" stop-color="#2dd4bf" stop-opacity="0.14" />
+        <stop offset="100%" stop-color="#1e293b" stop-opacity="0" />
+      </linearGradient>
+      <linearGradient id="beacon-cone" x1="0" y1="0.5" x2="1" y2="0.5">
+        <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.55" />
+        <stop offset="35%" stop-color="#f59e0b" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="#f59e0b" stop-opacity="0" />
+      </linearGradient>
+      <radialGradient id="beacon-core" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="#fef3c7" stop-opacity="1" />
+        <stop offset="40%" stop-color="#f59e0b" stop-opacity="0.85" />
+        <stop offset="100%" stop-color="#f59e0b" stop-opacity="0" />
+      </radialGradient>
+      <linearGradient id="turf-dark" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#113438" />
+        <stop offset="100%" stop-color="#0a1f26" />
+      </linearGradient>
+      <linearGradient id="lighthouse-body" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#cbd5e1" />
+        <stop offset="48%" stop-color="#94a3b8" />
+        <stop offset="100%" stop-color="#475569" />
+      </linearGradient>
+    </defs>
+
+    <!-- Distant jagged sea stack to the left of the island -->
+    <g opacity="0.92">
+      <path d="M846 616L864 562L882 548L902 560L918 594L928 616Z" fill="url(#rock-dark)" />
+      <path d="M864 562L882 548L884 584L860 616H846Z" fill="url(#rock-rim)" />
+    </g>
+
+    <!-- Secondary low coastal reef rock -->
+    <g>
+      <path d="M904 624L926 588L954 576L982 590L996 624Z" fill="#0d1a2a" />
+      <path d="M926 588L954 576L950 604L918 624H904Z" fill="url(#rock-rim)" />
+    </g>
+
+    <!-- Back ridge silhouette of semi-rocky island -->
+    <path
+      d="M962 622L1002 536L1044 494L1096 472L1142 426L1196 392L1254 402L1308 386L1364 422L1418 468L1464 510V628H962Z"
+      fill="#0a1626"
+    />
+
+    <!-- Coastal dark pine & scrub silhouettes along upper terrace (gives "semi-rocky" island feel) -->
+    <g fill="url(#turf-dark)">
+      <!-- Left terrace scrub -->
+      <path d="M1076 468C1092 456 1114 452 1134 456C1146 446 1168 446 1180 458L1182 478H1074Z" />
+      <!-- Wind-swept coastal pines -->
+      <path d="M1110 458L1122 414L1132 458Z" />
+      <path d="M1114 446L1124 412L1130 446Z" fill="#164348" />
+      <path d="M1134 456L1148 402L1160 456Z" />
+      <path d="M1142 454L1150 400L1158 438Z" fill="#17484c" />
+      <!-- Right side pines beside lighthouse -->
+      <path d="M1268 416L1278 378L1288 416Z" />
+      <path d="M1286 418L1298 370L1310 418Z" />
+      <path d="M1308 422L1318 390L1328 422Z" />
+      <!-- Low headland turf patch -->
+      <path d="M1176 436C1202 418 1236 410 1272 414C1306 412 1338 420 1362 436L1368 456H1170Z" />
+    </g>
+
+    <!-- Main faceted basalt cliff body -->
+    <path
+      d="M936 632L976 574L1014 550L1052 504L1108 468L1166 446L1218 420L1284 418L1336 440L1382 478L1424 516L1464 562V650H936Z"
+      fill="url(#rock-dark)"
+    />
+
+    <!-- Sea-facing sunlit/moonlit rock facets -->
+    <path d="M976 574L1014 550L1036 588L1002 636H936Z" fill="url(#rock-mid)" />
+    <path d="M1014 550L1052 504L1086 544L1060 634H1002L1036 588Z" fill="#13253b" />
+    <path d="M1052 504L1108 468L1136 520L1104 592L1086 544Z" fill="#1b314b" />
+    <path d="M1108 468L1166 446L1196 508L1154 576L1104 592L1136 520Z" fill="#162b44" />
+    <path d="M1166 446L1218 420L1254 476L1218 548L1154 576L1196 508Z" fill="#112236" />
+    <path d="M1218 420L1284 418L1308 492L1264 564L1218 548L1254 476Z" fill="#0d1b2c" />
+    <path d="M1284 418L1336 440L1354 522L1312 608L1264 564L1308 492Z" fill="#0b1726" />
+
+    <!-- Moonlit rim highlights along rocky crest edges -->
+    <path
+      d="M936 632L976 574L1014 550L1052 504L1108 468L1166 446L1218 420L1284 418"
+      fill="none"
+      stroke="#38bdf8"
+      stroke-opacity="0.34"
+      stroke-width="1.6"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M1014 550L1036 588L1060 634"
+      fill="none"
+      stroke="#2dd4bf"
+      stroke-opacity="0.16"
+      stroke-width="1.2"
+    />
+    <path
+      d="M1108 468L1136 520L1104 592"
+      fill="none"
+      stroke="#38bdf8"
+      stroke-opacity="0.18"
+      stroke-width="1.2"
+    />
+
+    <!-- Coastal rock shelves & boulders at the breaker zone -->
+    <path d="M926 638L962 612L1002 604L1044 624L1086 616L1122 640Z" fill="#0f2033" />
+    <path d="M962 612L1002 604L994 638H926Z" fill="#1e3550" opacity="0.6" />
+    <path d="M1118 640L1158 606L1204 614L1238 640Z" fill="#0b1827" />
+
+    <!-- Small harbor lighthouse perched on headland -->
+    <g transform="translate(1222, 344)">
+      <!-- Rotating warm amber light beam -->
+      <g transform="translate(14, 14)" class="animate-beacon-sweep">
+        <path
+          d="M0 0L-310 -66L-310 66Z"
+          fill="url(#beacon-cone)"
+        />
+      </g>
+      <g transform="translate(14, 14)" class="animate-beacon-sweep" style="animation-delay: -5.5s; opacity: 0.25;">
+        <path
+          d="M0 0L240 -50L240 50Z"
+          fill="url(#beacon-cone)"
+        />
+      </g>
+
+      <!-- Small keeper cottage silhouette -->
+      <path d="M-24 72V58L-10 50L4 58V72Z" fill="#0f2034" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="0.9" />
+      <rect x="-14" y="61" width="5" height="6" rx="0.6" fill="#f59e0b" opacity="0.78" />
+
+      <!-- Lighthouse tower -->
+      <path d="M6 76L9.5 22H18.5L22 76Z" fill="url(#lighthouse-body)" />
+      <!-- Dark maritime stripe bands -->
+      <path d="M8.6 38H19.4L19.8 48H8.2Z" fill="#0f2942" />
+      <path d="M7.3 58H20.7L21.3 68H6.7Z" fill="#0f2942" />
+      <!-- Gallery deck -->
+      <rect x="6" y="20" width="16" height="3" rx="0.8" fill="#1e293b" />
+      <!-- Lantern room -->
+      <rect x="9" y="10" width="10" height="10" fill="#fef3c7" opacity="0.92" />
+      <rect x="10.5" y="11.5" width="7" height="7" fill="#f59e0b" opacity="0.85" />
+      <!-- Cupola dome -->
+      <path d="M8 10L14 3L20 10Z" fill="#0f2942" stroke="#38bdf8" stroke-opacity="0.35" stroke-width="0.8" />
+      <line x1="14" y1="3" x2="14" y2="-2" stroke="#94a3b8" stroke-width="1" />
+
+      <!-- Warm glowing beacon halo -->
+      <circle cx="14" cy="14" r="22" fill="url(#beacon-core)" class="animate-beacon-pulse" />
+      <circle cx="14" cy="14" r="3.6" fill="#fffbeb" />
+    </g>
+  </svg>
+
+  <!-- Breaking Waves, Rock Impact Surges & Seafoam Canvas (foreground) -->
+  <canvas id="wave-canvas-front" class="absolute inset-0 h-full w-full"></canvas>
+
+  <!-- Soft bottom vignette blending ocean smoothly into the next section -->
+  <div
+    class="absolute inset-x-0 bottom-0 h-28"
+    style="background: linear-gradient(180deg, transparent 0%, rgba(5, 11, 20, 0.72) 65%, #050b14 100%);"
+  ></div>
+
+  <!-- Left readability scrim so hero copy stays crisp on every screen size -->
+  <div
+    class="absolute inset-0"
+    style="background: linear-gradient(95deg, rgba(5, 11, 20, 0.88) 0%, rgba(5, 11, 20, 0.68) 38%, rgba(5, 11, 20, 0.12) 68%, transparent 100%);"
+  ></div>
+</div>
+
+<script>
+  interface FoamParticle {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    radius: number;
+    alpha: number;
+    life: number;
+    maxLife: number;
+    hue: 'foam' | 'teal';
+  }
+
+  interface BreakerSurge {
+    anchorX: number; // normalized 0..1 across SVG coordinate mapped width
+    baseY: number;   // normalized offset from horizon
+    intensity: number;
+    phase: number;
+    width: number;
+    speed: number;
+  }
+
+  function initIslandWaveScene() {
+    const root = document.getElementById('island-scene-root');
+    const farCanvas = document.getElementById('wave-canvas-far') as HTMLCanvasElement | null;
+    const frontCanvas = document.getElementById('wave-canvas-front') as HTMLCanvasElement | null;
+    if (!root || !farCanvas || !frontCanvas) return;
+
+    const farCtx = farCanvas.getContext('2d');
+    const frontCtx = frontCanvas.getContext('2d');
+    if (!farCtx || !frontCtx) return;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    let width = 0;
+    let height = 0;
+    let rafId = 0;
+    let isVisible = true;
+    let startTime = performance.now();
+    let lastEmitTime = 0;
+
+    const particles: FoamParticle[] = [];
+    const maxParticles = 140;
+
+    // Anchor coordinates correspond to the rocky sea stacks & island shoreline inside viewBox 1440x820 (preserveAspectRatio="xMaxYMax slice")
+    const rockAnchorsSvg = [
+      { x: 862, y: 616, w: 68, power: 0.9 },   // distant sea stack
+      { x: 944, y: 622, w: 88, power: 1.05 },  // coastal reef
+      { x: 1018, y: 634, w: 120, power: 1.2 }, // west rocky point
+      { x: 1138, y: 636, w: 132, power: 0.95 },// mid boulder shelf
+      { x: 1272, y: 642, w: 116, power: 0.72 },// east cliff base
+    ];
+
+    const surges: BreakerSurge[] = rockAnchorsSvg.map((r, i) => ({
+      anchorX: r.x,
+      baseY: r.y,
+      intensity: r.power,
+      phase: i * 1.15,
+      width: r.w,
+      speed: 1.15 + (i % 3) * 0.14,
+    }));
+
+    // Map an SVG point (1440x820 with xMaxYMax slice) to actual canvas pixel coordinates
+    function mapSvgToCanvas(svgX: number, svgY: number): { x: number; y: number; scale: number } {
+      const vbW = 1440;
+      const vbH = 820;
+      const scale = Math.max(width / vbW, height / vbH);
+      const renderedW = vbW * scale;
+      const renderedH = vbH * scale;
+      const offsetX = width - renderedW;  // xMax
+      const offsetY = height - renderedH; // yMax
+      return {
+        x: offsetX + svgX * scale,
+        y: offsetY + svgY * scale,
+        scale,
+      };
+    }
+
+    function resize() {
+      const rect = root!.getBoundingClientRect();
+      width = Math.max(1, Math.floor(rect.width));
+      height = Math.max(1, Math.floor(rect.height));
+
+      for (const canvas of [farCanvas!, frontCanvas!]) {
+        canvas.width = Math.floor(width * dpr);
+        canvas.height = Math.floor(height * dpr);
+        canvas.style.width = `${width}px`;
+        canvas.style.height = `${height}px`;
+      }
+      farCtx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+      frontCtx!.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // Trochoidal-like wave crest helper: sharper peaks, broader troughs
+    function waveHeight(x: number, t: number, freq: number, amp: number, speed: number, phase = 0): number {
+      const theta = x * freq - t * speed + phase;
+      const primary = Math.sin(theta);
+      const harmonic = Math.sin(theta * 2 + 0.55) * 0.24;
+      const swell = Math.sin(x * freq * 0.37 + t * speed * 0.42 + phase * 1.7) * 0.35;
+      // Sharpen crests gently
+      const shaped = primary + 0.22 * primary * Math.abs(primary);
+      return (shaped * 0.65 + harmonic + swell) * amp;
+    }
+
+    function drawWaveBand(
+      ctx: CanvasRenderingContext2D,
+      baseY: number,
+      t: number,
+      freq: number,
+      amp: number,
+      speed: number,
+      fillTop: string,
+      fillBottom: string,
+      crestStroke: string,
+      crestWidth: number,
+      phase: number,
+      steepenZones?: Array<{ x: number; radius: number; lift: number }>
+    ) {
+      const step = width > 900 ? 14 : 18;
+      ctx.beginPath();
+      ctx.moveTo(0, height);
+
+      const points: Array<{ x: number; y: number }> = [];
+      for (let x = 0; x <= width + step; x += step) {
+        let h = waveHeight(x, t, freq, amp, speed, phase);
+        if (steepenZones) {
+          for (const z of steepenZones) {
+            const dist = Math.abs(x - z.x);
+            if (dist < z.radius) {
+              const falloff = Math.cos((dist / z.radius) * Math.PI * 0.5);
+              h -= falloff * falloff * z.lift;
+            }
+          }
+        }
+        const y = baseY + h;
+        points.push({ x, y });
+        ctx.lineTo(x, y);
+      }
+
+      ctx.lineTo(width, height);
+      ctx.closePath();
+
+      const grad = ctx.createLinearGradient(0, baseY - amp * 2, 0, height);
+      grad.addColorStop(0, fillTop);
+      grad.addColorStop(1, fillBottom);
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      // Subtle glowing crest line
+      ctx.beginPath();
+      for (let i = 0; i < points.length; i++) {
+        if (i === 0) ctx.moveTo(points[i].x, points[i].y);
+        else ctx.lineTo(points[i].x, points[i].y);
+      }
+      ctx.strokeStyle = crestStroke;
+      ctx.lineWidth = crestWidth;
+      ctx.stroke();
+    }
+
+    function emitSpray(px: number, py: number, spreadW: number, power: number) {
+      if (particles.length >= maxParticles) return;
+      const count = Math.min(4, Math.floor(2 + power * 2));
+      for (let i = 0; i < count; i++) {
+        const angle = -Math.PI * 0.68 + Math.random() * Math.PI * 0.55;
+        const speed = (28 + Math.random() * 58) * power;
+        particles.push({
+          x: px + (Math.random() - 0.5) * spreadW * 0.72,
+          y: py + (Math.random() - 0.5) * 6,
+          vx: Math.cos(angle) * speed - 18,
+          vy: Math.sin(angle) * speed - 14,
+          radius: 1.4 + Math.random() * 2.8,
+          alpha: 0.45 + Math.random() * 0.42,
+          life: 0,
+          maxLife: 0.75 + Math.random() * 1.15,
+          hue: Math.random() > 0.3 ? 'foam' : 'teal',
+        });
+      }
+    }
+
+    function updateAndDrawParticles(ctx: CanvasRenderingContext2D, dt: number) {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          particles.splice(i, 1);
+          continue;
+        }
+        p.vy += 68 * dt; // gravity
+        p.vx *= 0.985;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+
+        const progress = p.life / p.maxLife;
+        const alpha = p.alpha * (1 - progress) * (progress < 0.15 ? progress / 0.15 : 1);
+
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.radius * (1 + progress * 0.45), 0, Math.PI * 2);
+        ctx.fillStyle =
+          p.hue === 'foam'
+            ? `rgba(240, 253, 250, ${alpha.toFixed(3)})`
+            : `rgba(45, 212, 191, ${(alpha * 0.78).toFixed(3)})`;
+        ctx.fill();
+      }
+    }
+
+    function drawLighthouseWaterReflection(ctx: CanvasRenderingContext2D, t: number) {
+      const top = mapSvgToCanvas(1236, 616);
+      const waveOffset = Math.sin(t * 0.9) * 18;
+      const shimmerWidth = 42 * top.scale + Math.sin(t * 1.7) * 10;
+
+      ctx.save();
+      for (let i = 0; i < 9; i++) {
+        const ry = top.y + i * 16 * top.scale;
+        if (ry > height) break;
+        const wobble = Math.sin(t * 2.2 + i * 0.9) * (6 + i * 1.8);
+        const rw = shimmerWidth * (1 + i * 0.22);
+        const alpha = Math.max(0, 0.18 - i * 0.018) * (0.65 + 0.35 * Math.sin(t * 1.15 + i * 0.4));
+        ctx.fillStyle = `rgba(251, 191, 36, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.roundRect(top.x - rw * 0.5 + wobble + waveOffset * 0.12 * i, ry, rw, 2.6 + i * 0.3, 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawMoonWaterReflection(ctx: CanvasRenderingContext2D, t: number) {
+      const xPos = width * 0.79;
+      const baseY = mapSvgToCanvas(1138, 608).y;
+      ctx.save();
+      for (let i = 0; i < 6; i++) {
+        const ry = baseY + i * 14;
+        const wobble = Math.sin(t * 1.6 + i * 1.3) * 8;
+        const rw = 52 + i * 24 + Math.sin(t * 1.1 + i) * 12;
+        const alpha = Math.max(0, 0.11 - i * 0.016);
+        ctx.fillStyle = `rgba(186, 230, 253, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.roundRect(xPos - rw * 0.5 + wobble, ry, rw, 1.8, 1);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function render(now: number, dt: number) {
+      const t = (now - startTime) * 0.001;
+
+      farCtx!.clearRect(0, 0, width, height);
+      frontCtx!.clearRect(0, 0, width, height);
+
+      const horizonY = mapSvgToCanvas(1000, 588).y;
+      const midY = mapSvgToCanvas(1000, 622).y;
+      const shoreY = mapSvgToCanvas(1000, 650).y;
+      const foreY = mapSvgToCanvas(1000, 694).y;
+
+      // Far ocean bands (behind the island)
+      drawWaveBand(
+        farCtx!,
+        horizonY,
+        t,
+        0.0082,
+        6,
+        0.55,
+        'rgba(14, 42, 71, 0.9)',
+        'rgba(6, 17, 32, 1)',
+        'rgba(56, 189, 248, 0.2)',
+        1.2,
+        0.2
+      );
+      drawMoonWaterReflection(farCtx!, t);
+
+      drawWaveBand(
+        farCtx!,
+        horizonY + 18,
+        t,
+        0.0095,
+        8.5,
+        0.78,
+        'rgba(12, 34, 58, 0.94)',
+        'rgba(5, 14, 26, 1)',
+        'rgba(45, 212, 191, 0.24)',
+        1.4,
+        1.8
+      );
+
+      // Compute dynamic rock impact surge zones
+      const steepenZones = surges.map((s) => {
+        const pt = mapSvgToCanvas(s.anchorX, s.baseY);
+        const pulse = Math.pow(Math.max(0, Math.sin(t * s.speed + s.phase)), 2.2);
+        return {
+          x: pt.x,
+          y: pt.y,
+          radius: s.width * pt.scale * 1.15,
+          lift: pulse * 14 * s.intensity,
+          pulse,
+          scale: pt.scale,
+          width: s.width * pt.scale,
+          intensity: s.intensity,
+        };
+      });
+
+      // Mid-ocean rolling wave hitting the rocky shoreline
+      drawWaveBand(
+        frontCtx!,
+        midY,
+        t,
+        0.0108,
+        11.5,
+        1.05,
+        'rgba(13, 39, 64, 0.92)',
+        'rgba(5, 13, 24, 0.98)',
+        'rgba(125, 211, 252, 0.32)',
+        1.8,
+        2.7,
+        steepenZones
+      );
+
+      // Breaking whitewater surges & lacy foam washing over the rock bases
+      for (const z of steepenZones) {
+        if (z.pulse < 0.08) continue;
+
+        const foamWidth = z.width * (0.72 + z.pulse * 0.55);
+        const foamHeight = (8 + z.pulse * 16) * z.scale * z.intensity;
+
+        // Luminous teal submerged turbulence halo
+        const glowGrad = frontCtx!.createRadialGradient(
+          z.x,
+          z.y + 4,
+          4,
+          z.x,
+          z.y + 4,
+          foamWidth * 0.85
+        );
+        glowGrad.addColorStop(0, `rgba(45, 212, 191, ${(z.pulse * 0.28).toFixed(3)})`);
+        glowGrad.addColorStop(1, 'rgba(45, 212, 191, 0)');
+        frontCtx!.fillStyle = glowGrad;
+        frontCtx!.beginPath();
+        frontCtx!.ellipse(z.x, z.y + 4, foamWidth * 0.9, foamHeight * 1.25, 0, 0, Math.PI * 2);
+        frontCtx!.fill();
+
+        // Crisp whitewater crest arcs splashing against rock face
+        frontCtx!.beginPath();
+        const arcCount = 3;
+        for (let k = 0; k < arcCount; k++) {
+          const offsetX = (k - 1) * (foamWidth * 0.24);
+          const r = foamHeight * (0.55 + (k === 1 ? 0.32 : 0.06));
+          frontCtx!.moveTo(z.x + offsetX - r * 1.15, z.y + 6);
+          frontCtx!.quadraticCurveTo(
+            z.x + offsetX,
+            z.y - r * 1.45,
+            z.x + offsetX + r * 1.15,
+            z.y + 6
+          );
+        }
+        frontCtx!.fillStyle = `rgba(240, 253, 250, ${(z.pulse * 0.68).toFixed(3)})`;
+        frontCtx!.fill();
+
+        // Receding foam lip ribbon hugging the rocks
+        frontCtx!.strokeStyle = `rgba(224, 242, 254, ${(z.pulse * 0.72).toFixed(3)})`;
+        frontCtx!.lineWidth = 2.2 * z.scale;
+        frontCtx!.beginPath();
+        frontCtx!.ellipse(z.x, z.y + 9 * z.scale, foamWidth * 0.56, 3.8 * z.scale, 0, Math.PI * 0.05, Math.PI * 0.95);
+        frontCtx!.stroke();
+
+        // Periodically emit spray particles when a crest slams into rock
+        if (!reducedMotion && z.pulse > 0.72 && now - lastEmitTime > 48) {
+          emitSpray(z.x, z.y - 2 * z.scale, foamWidth, z.intensity * z.pulse);
+        }
+      }
+      if (now - lastEmitTime > 48) lastEmitTime = now;
+
+      // Foreground shoreline breaker wave
+      drawWaveBand(
+        frontCtx!,
+        shoreY,
+        t,
+        0.009,
+        14,
+        1.28,
+        'rgba(10, 30, 50, 0.94)',
+        'rgba(5, 11, 20, 1)',
+        'rgba(224, 242, 254, 0.44)',
+        2.1,
+        4.1,
+        steepenZones.map((z) => ({ x: z.x, radius: z.radius * 0.95, lift: z.lift * 0.55 }))
+      );
+
+      // Subtle trailing foam sheen across the lower breaker wave
+      frontCtx!.strokeStyle = 'rgba(45, 212, 191, 0.16)';
+      frontCtx!.lineWidth = 1.4;
+      frontCtx!.beginPath();
+      for (let x = 0; x <= width; x += 18) {
+        const y = shoreY + 14 + waveHeight(x, t, 0.011, 10, 1.15, 4.9);
+        if (x === 0) frontCtx!.moveTo(x, y);
+        else frontCtx!.lineTo(x, y);
+      }
+      frontCtx!.stroke();
+
+      // Deep foreground dark swell framing bottom edge
+      drawWaveBand(
+        frontCtx!,
+        foreY,
+        t,
+        0.0068,
+        13,
+        0.92,
+        'rgba(7, 20, 35, 0.96)',
+        'rgba(5, 11, 20, 1)',
+        'rgba(56, 189, 248, 0.18)',
+        1.4,
+        0.7
+      );
+
+      // Warm amber lighthouse shimmer on the waves
+      drawLighthouseWaterReflection(frontCtx!, t);
+
+      // Draw airborne seafoam droplets
+      updateAndDrawParticles(frontCtx!, dt);
+    }
+
+    let lastFrame = performance.now();
+    function loop(now: number) {
+      if (!isVisible) return;
+      const dt = Math.min(0.05, (now - lastFrame) * 0.001);
+      lastFrame = now;
+      render(now, dt);
+      rafId = requestAnimationFrame(loop);
+    }
+
+    resize();
+    render(performance.now() + 2400, 0.016);
+
+    const onResize = () => {
+      resize();
+      if (reducedMotion || !isVisible) {
+        render(performance.now(), 0.016);
+      }
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries.some((e) => e.isIntersecting);
+        isVisible = visible;
+        if (visible && !reducedMotion) {
+          lastFrame = performance.now();
+          cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(loop);
+        } else {
+          cancelAnimationFrame(rafId);
+        }
+      },
+      { threshold: 0.02 }
+    );
+    observer.observe(root);
+
+    if (!reducedMotion) {
+      rafId = requestAnimationFrame(loop);
+    }
+
+    document.addEventListener(
+      'astro:before-swap',
+      () => {
+        cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', onResize);
+        observer.disconnect();
+      },
+      { once: true }
+    );
+  }
+
+  initIslandWaveScene();
+</script>
