@@ -643,8 +643,8 @@
 
   function initOceanCinema() {
     const wrap = document.getElementById('ocean-cinema-wrap');
-    const canvas = document.getElementById('ocean-gl-canvas') as HTMLCanvasElement | null;
-    if (!wrap || !canvas) return;
+    const canvas = document.getElementById('ocean-gl-canvas');
+    if (!wrap || !(canvas instanceof HTMLCanvasElement)) return;
 
     const gl = canvas.getContext('webgl2', {
       antialias: false,
@@ -658,28 +658,32 @@
       return;
     }
 
-    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
-    const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+    const wrapEl = wrap;
+    const canvasEl = canvas;
+    const glCtx = gl;
+
+    const vs = compileShader(glCtx, glCtx.VERTEX_SHADER, VERT_SRC);
+    const fs = compileShader(glCtx, glCtx.FRAGMENT_SHADER, FRAG_SRC);
     if (!vs || !fs) return;
 
-    const program = gl.createProgram();
+    const program = glCtx.createProgram();
     if (!program) return;
-    gl.attachShader(program, vs);
-    gl.attachShader(program, fs);
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.error('OceanCinema program link error:', gl.getProgramInfoLog(program));
+    glCtx.attachShader(program, vs);
+    glCtx.attachShader(program, fs);
+    glCtx.linkProgram(program);
+    if (!glCtx.getProgramParameter(program, glCtx.LINK_STATUS)) {
+      console.error('OceanCinema program link error:', glCtx.getProgramInfoLog(program));
       return;
     }
 
-    gl.useProgram(program);
-    const uRes = gl.getUniformLocation(program, 'u_res');
-    const uTime = gl.getUniformLocation(program, 'u_time');
-    const uMouse = gl.getUniformLocation(program, 'u_mouse');
+    glCtx.useProgram(program);
+    const uRes = glCtx.getUniformLocation(program, 'u_res');
+    const uTime = glCtx.getUniformLocation(program, 'u_time');
+    const uMouse = glCtx.getUniformLocation(program, 'u_mouse');
 
     // WebGL2 requires a VAO bound when drawing with gl_VertexID
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
+    const vao = glCtx.createVertexArray();
+    glCtx.bindVertexArray(vao);
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -697,16 +701,16 @@
     let frameTimes = 0;
     let frameCount = 0;
     let scaledDown = false;
-    let startTime = performance.now() - 4800; // start mid-swell for instant drama
+    const startTime = performance.now() - 4800; // start mid-swell for instant drama
     let lastNow = performance.now();
 
     function resize() {
-      const rect = wrap!.getBoundingClientRect();
+      const rect = wrapEl.getBoundingClientRect();
       width = Math.max(1, Math.floor(rect.width * renderScale));
       height = Math.max(1, Math.floor(rect.height * renderScale));
-      canvas!.width = width;
-      canvas!.height = height;
-      gl!.viewport(0, 0, width, height);
+      canvasEl.width = width;
+      canvasEl.height = height;
+      glCtx.viewport(0, 0, width, height);
     }
 
     function drawFrame(now: number) {
@@ -718,10 +722,10 @@
       mouseSmooth.x += (mouseTarget.x - mouseSmooth.x) * lerp;
       mouseSmooth.y += (mouseTarget.y - mouseSmooth.y) * lerp;
 
-      gl!.uniform2f(uRes, width, height);
-      gl!.uniform1f(uTime, (now - startTime) * 0.001);
-      gl!.uniform2f(uMouse, mouseSmooth.x, mouseSmooth.y);
-      gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+      glCtx.uniform2f(uRes, width, height);
+      glCtx.uniform1f(uTime, (now - startTime) * 0.001);
+      glCtx.uniform2f(uMouse, mouseSmooth.x, mouseSmooth.y);
+      glCtx.drawArrays(glCtx.TRIANGLES, 0, 3);
     }
 
     function loop(now: number) {
@@ -790,7 +794,7 @@
     window.addEventListener('resize', onResize, { passive: true });
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
-    observer.observe(wrap);
+    observer.observe(wrapEl);
 
     if (!reducedMotion) {
       rafId = requestAnimationFrame(loop);
@@ -804,10 +808,10 @@
         window.removeEventListener('pointermove', onPointerMove);
         document.removeEventListener('visibilitychange', onVisibility);
         observer.disconnect();
-        gl.deleteVertexArray(vao);
-        gl.deleteProgram(program);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
+        glCtx.deleteVertexArray(vao);
+        glCtx.deleteProgram(program);
+        glCtx.deleteShader(vs);
+        glCtx.deleteShader(fs);
       },
       { once: true }
     );
