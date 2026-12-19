@@ -1,29 +1,65 @@
+export interface ExperienceLink {
+  readonly label: string;
+  readonly href: string;
+  readonly title?: string;
+}
+
+export interface ExperienceEntry {
+  readonly company: string;
+  readonly href?: string;
+  readonly role: string;
+  readonly period: string;
+  readonly note: string;
+  readonly links?: ReadonlyArray<ExperienceLink>;
+}
+
+const experience: ReadonlyArray<ExperienceEntry> = [
+  {
+    company: 'Trakt',
+    href: 'https://trakt.tv',
+    role: 'Backend',
+    period: 'Present',
+    note: 'Core backend services and high-throughput APIs at global scale.',
+  },
+  {
+    company: 'UiPath',
+    role: 'Distributed Systems & AI',
+    period: 'Previously',
+    note: 'Distributed systems, big-data backend engineering, and software integrating AI as a native component.',
+  },
+  {
+    company: 'TU Eindhoven',
+    role: 'Applied ML & Binary Analysis',
+    period: 'Research',
+    note: 'Trained machine learning models to identify and classify white-box cryptographic functions in compiled binaries.',
+    links: [
+      {
+        label: 'Paper: Learning white-box',
+        href: 'https://research.tue.nl/p/en/studenttheses/learning-white-box',
+        title:
+          'Learning white-box: Applying machine learning to identify white-box related functions in binaries',
+      },
+      {
+        label: 'GitHub',
+        href: 'https://github.com/StefanFriptu/learning-whitebox',
+      },
+    ],
+  },
+];
+
 export const siteConfig = {
   name: 'Tortuga Bytes',
   // Placeholder slogan (TBD) — swap this line anytime.
   slogan: 'Systems engineered for open water.',
   subtitle: 'Independent software & backend engineering.',
   about: [
-    'Tortuga Bytes is a one-person software company rooted in an early obsession with how computers actually work — and the thrill of discovering torrents and peer-to-peer networks, the original pirates of the internet, long before distributed systems had corporate names.',
-    'Today it exists to build calm, resilient software: backend services, APIs, and cloud infrastructure designed to stay steady when the weather turns rough.',
+    'Tortuga Bytes is an independent software engineering practice shaped by an early fascination with how systems work beneath the surface — from peer-to-peer networks and compiled binaries to large-scale distributed infrastructure.',
+    'Today it builds calm, resilient backend services, high-throughput APIs, and AI-native software designed to hold steady under load.',
   ],
-  experience: [
-    {
-      company: 'Trakt',
-      role: 'Backend',
-      period: 'Present',
-      note: 'Core backend services and high-throughput APIs at global scale.',
-    },
-    {
-      company: 'UiPath',
-      role: 'Infrastructure, Kubernetes & Backends',
-      period: 'Previously',
-      note: 'Cloud-native platforms, Kubernetes orchestration, and distributed systems.',
-    },
-  ],
+  experience,
   contact: {
     email: 'hello@tortugabytes.dev',
-    github: 'https://github.com/',
-    linkedin: 'https://linkedin.com/',
+    github: 'https://github.com/StefanFriptu',
+    linkedin: 'https://www.linkedin.com/in/psfriptu',
   },
 } as const;
