@@ -1,0 +1,817 @@
+---
+// Real-time WebGL2 (OpenGL ES 3.0) raymarched coastal cinema scene.
+// Moody North Atlantic ocean swells breaking against a semi-rocky basalt island.
+---
+
+<div
+  id="ocean-cinema-wrap"
+  class="absolute inset-0 overflow-hidden bg-[#07090c]"
+  aria-hidden="true"
+  style="background: radial-gradient(ellipse 90% 55% at 62% 38%, #202933 0%, #0d1218 52%, #07090c 100%);"
+>
+  <canvas id="ocean-gl-canvas" class="block h-full w-full"></canvas>
+</div>
+
+<script>
+  const VERT_SRC = `#version 300 es
+  precision highp float;
+  const vec2 verts[3] = vec2[3](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+  );
+  void main() {
+    gl_Position = vec4(verts[gl_VertexID], 0.0, 1.0);
+  }
+  `;
+
+  const FRAG_SRC = `#version 300 es
+  precision highp float;
+
+  uniform vec2 u_res;
+  uniform float u_time;
+  uniform vec2 u_mouse;
+
+  out vec4 fragColor;
+
+  const float PI = 3.14159265359;
+  const float SEA_MAX_H = 1.48;
+  const float FAR_DIST = 190.0;
+
+  // Sun / diffused horizon break direction (behind and slightly right of island)
+  const vec3 SUN_DIR = vec3(0.32, 0.145, 0.936);
+
+  // ---------- Fast deterministic hashing & value noise ----------
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash12(i);
+    float b = hash12(i + vec2(1.0, 0.0));
+    float c = hash12(i + vec2(0.0, 1.0));
+    float d = hash12(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  const mat2 ROT = mat2(0.80, -0.60, 0.60, 0.80);
+
+  float fbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      v += a * noise(p);
+      p = ROT * p * 2.03 + vec2(17.1, 31.7);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  float fbmFine(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 5; i++) {
+      v += a * noise(p);
+      p = ROT * p * 2.07 + vec2(11.3, 47.9);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  float ridgedFbm(vec2 p) {
+    float sum = 0.0;
+    float amp = 0.52;
+    float prev = 1.0;
+    for (int i = 0; i < 5; i++) {
+      float n = noise(p);
+      n = 1.0 - abs(n * 2.0 - 1.0);
+      n = n * n;
+      sum += n * amp * prev;
+      prev = clamp(n * 1.45, 0.25, 1.0);
+      p = ROT * p * 2.08 + vec2(9.2, 23.4);
+      amp *= 0.52;
+    }
+    return sum;
+  }
+
+  // ---------- Semi-rocky island & offshore sea stack heightfield ----------
+  // Fast coarse envelope to skip empty ocean when marching terrain
+  // Fast conservative bounding box around island & sea stack (no hard step discontinuity inside terrainHeight)
+  bool inIslandBounds(vec2 p) {
+    return p.x > -14.0 && p.x < 28.0 && p.y > 9.0 && p.y < 36.0;
+  }
+
+  float islandEnvelope(vec2 p) {
+    vec2 q1 = p - vec2(8.2, 23.0);
+    vec2 r1 = mat2(0.93, -0.36, 0.36, 0.93) * q1;
+    vec2 e1 = r1 / vec2(17.5, 11.5);
+    float m1 = max(0.0, 1.0 - dot(e1, e1));
+
+    vec2 q2 = p - vec2(-0.4, 20.6);
+    vec2 e2 = q2 / vec2(8.5, 6.5);
+    float m2 = max(0.0, 1.0 - dot(e2, e2));
+
+    vec2 q3 = p - vec2(-5.2, 20.0);
+    vec2 e3 = q3 / vec2(4.0, 3.6);
+    float m3 = max(0.0, 1.0 - dot(e3, e3));
+
+    vec2 q4 = p - vec2(4.4, 16.5);
+    vec2 e4 = q4 / vec2(16.5, 6.8);
+    float reef = max(0.0, 1.0 - dot(e4, e4));
+
+    return max(max(m1 * 1.05, m2 * 0.62), max(m3 * 0.85, reef * 0.16));
+  }
+
+  float terrainHeight(vec2 p, int detail) {
+    if (!inIslandBounds(p)) return -4.5;
+
+    // Domain warp for organic coastal headlands & coves
+    vec2 warp = vec2(fbm(p * 0.12 + 1.3), fbm(p * 0.12 - 4.7)) - 0.5;
+    vec2 pw = p + warp * 2.8;
+
+    vec2 q1 = pw - vec2(8.2, 23.0);
+    vec2 r1 = mat2(0.93, -0.36, 0.36, 0.93) * q1;
+    float d1 = length(r1 / vec2(13.8, 8.2));
+    float mainMask = smoothstep(1.06, 0.14, d1);
+    float headland = pow(mainMask, 0.95) * 6.8;
+    headland = min(headland, 5.6 + (fbm(pw * 0.18 + 3.2) - 0.5) * 2.0);
+
+    // Secondary western lower rocky bluff
+    vec2 q2 = pw - vec2(-0.4, 20.6);
+    float d2 = length(q2 / vec2(5.9, 4.2));
+    float spur = pow(smoothstep(1.04, 0.16, d2), 1.1) * 3.4;
+
+    // Broad weathered offshore sea stack cleanly framed to left of main headland
+    vec2 q3 = p + warp * 0.55 - vec2(-5.2, 20.0);
+    float d3 = length(q3 / vec2(2.3, 1.9));
+    float stack = pow(smoothstep(1.0, 0.16, d3), 0.85) * 6.0;
+    stack = min(stack, 5.0 + (fbm(p * 0.45) - 0.5) * 0.75);
+
+    // Low coastal reef shelf just under water so waves shoal & break visibly
+    vec2 q4 = pw - vec2(4.4, 16.0);
+    float d4 = length(q4 / vec2(14.8, 5.0));
+    float reef = smoothstep(1.0, 0.22, d4) * 1.85;
+
+    float base = max(max(headland, spur), stack);
+    float ridges = ridgedFbm(pw * 0.26);
+    float crags = fbmFine(pw * 0.48);
+    // Sculpt craggy cliff faces without creating thin vertical spikes
+    float rockNoise = base * (0.62 + 0.34 * ridges + 0.26 * (crags - 0.5));
+
+    // Subtle stratified basalt rock ledges
+    float strata = sin(rockNoise * 2.4 + fbm(pw * 0.2) * 2.6) * 0.14 * smoothstep(0.35, 2.2, base);
+
+    float micro = 0.0;
+    if (detail > 0) {
+      float f1 = fbm(p * 1.15);
+      float f2 = noise(p * 3.4);
+      micro = (f1 - 0.5) * 0.46 + (f2 - 0.5) * 0.18;
+      micro *= smoothstep(0.02, 0.5, max(base, reef));
+    }
+
+    float h = -3.7 + max(rockNoise + reef * 0.5, reef * 1.38) + strata + micro;
+    return h;
+  }
+
+  vec3 terrainNormal(vec3 p) {
+    float e = 0.055;
+    float hC = terrainHeight(p.xz, 1);
+    float hX = terrainHeight(p.xz + vec2(e, 0.0), 1);
+    float hZ = terrainHeight(p.xz + vec2(0.0, e), 1);
+    return normalize(vec3(hC - hX, e, hC - hZ));
+  }
+
+  // ---------- Ocean wave heightfield (Gerstner-inspired sharp crests + shoaling) ----------
+  float seaOctave(vec2 uv, float choppy) {
+    uv += noise(uv) * 0.92;
+    vec2 wv = 1.0 - abs(sin(uv));
+    vec2 swv = abs(cos(uv));
+    wv = mix(wv, swv, wv);
+    return pow(max(0.0, 1.0 - pow(wv.x * wv.y, 0.65)), choppy);
+  }
+
+  const mat2 SEA_MAT = mat2(1.62, 1.18, -1.18, 1.62);
+
+  float oceanMap(vec2 p, float t, int iters, out float shoreFactor) {
+    // Cheap smooth shoreline depth estimate for shoaling & refraction
+    float env = islandEnvelope(p);
+    float rockRough = -3.8 + env * 6.0;
+    float depth = max(0.0, -rockRough);
+    shoreFactor = 1.0 - smoothstep(0.25, 3.8, depth);
+
+    // Slight phase compression/bending as swells approach the island headland
+    float freq = 0.145;
+    float amp = 0.66;
+    float choppy = 3.2;
+
+    // Swells roll predominantly toward the camera-left / onto the rocky shore (+X, -Z oblique)
+    vec2 dirDrift = vec2(-0.34, 0.94);
+    vec2 uv = p * vec2(0.76, 1.0) + dirDrift * t * 1.15;
+
+    // Bend wave phase subtly around shallow shelf
+    uv += vec2(0.0, shoreFactor * 0.72);
+
+    float h = 0.0;
+    float d;
+    float speed = 0.88;
+
+    for (int i = 0; i < 9; i++) {
+      if (i >= iters) break;
+      d = seaOctave((uv + t * speed * vec2(0.45, 0.88)) * freq, choppy);
+      d += seaOctave((uv - t * speed * vec2(0.62, 0.35)) * freq, choppy);
+      h += d * amp;
+      uv *= SEA_MAT;
+      freq *= 1.88;
+      amp *= 0.235;
+      choppy = mix(choppy, 1.0, 0.22);
+      speed *= 1.14;
+    }
+
+    // Center roughly around y = 0
+    h = h - 0.82;
+
+    // Shoaling amplification right before hitting the rocks
+    float swellLift = shoreFactor * smoothstep(-0.3, 0.85, h) * 0.36;
+    return h + swellLift;
+  }
+
+  float oceanHeightFast(vec2 p, float t) {
+    float sf;
+    return oceanMap(p, t, 3, sf);
+  }
+
+  vec3 oceanNormal(vec2 p, float t, float dist, out float shoreFactor, out float waveH) {
+    float eps = 0.02 + dist * dist * 0.00038;
+    float hC = oceanMap(p, t, 8, shoreFactor);
+    float dummy;
+    float hX = oceanMap(p + vec2(eps, 0.0), t, 8, dummy);
+    float hZ = oceanMap(p + vec2(0.0, eps), t, 8, dummy);
+    waveH = hC;
+    return normalize(vec3(hC - hX, eps, hC - hZ));
+  }
+
+  // ---------- Atmospheric moody overcast coastal sky ----------
+  vec3 getSky(vec3 rd, float t) {
+    vec3 sun = normalize(SUN_DIR);
+    float up = clamp(rd.y, 0.0, 1.0);
+
+    // Deep dramatic steel-slate marine sky (North Atlantic storm clearing)
+    vec3 zenith = vec3(0.022, 0.036, 0.052);
+    vec3 midSky = vec3(0.072, 0.102, 0.132);
+    vec3 horizon = vec3(0.215, 0.258, 0.292);
+
+    vec3 col = mix(horizon, midSky, pow(up, 0.44));
+    col = mix(col, zenith, pow(up, 1.25));
+
+    // Diffused silver-warm break in overcast clouds low near the horizon
+    float sunAmt = max(dot(rd, sun), 0.0);
+    col += vec3(0.36, 0.32, 0.28) * pow(sunAmt, 7.0) * 0.46;
+    col += vec3(0.95, 0.84, 0.70) * pow(sunAmt, 84.0) * 0.48;
+
+    // Layered marine storm clouds moving slowly
+    if (rd.y > 0.006) {
+      vec2 cloudUv = rd.xz / (rd.y + 0.14);
+      float drift = t * 0.011;
+      float c1 = fbmFine(cloudUv * 0.72 + vec2(drift, -drift * 0.3));
+      float c2 = fbm(cloudUv * 1.65 - vec2(drift * 0.65, drift * 0.22));
+      float cloud = smoothstep(0.28, 0.76, c1 * 0.7 + c2 * 0.36);
+
+      vec3 cloudDark = vec3(0.018, 0.028, 0.042);
+      vec3 cloudLit = mix(vec3(0.18, 0.21, 0.245), vec3(0.46, 0.42, 0.37), pow(sunAmt, 2.2));
+      float ridgeLight = smoothstep(0.22, 0.78, c2);
+      vec3 cloudCol = mix(cloudDark, cloudLit, ridgeLight * (0.34 + 0.66 * pow(sunAmt, 1.8)));
+
+      float fade = smoothstep(0.006, 0.16, rd.y);
+      col = mix(col, cloudCol, cloud * fade * 0.88);
+    }
+
+    // Soft bright mist seam right at horizon
+    float mistBand = exp(-abs(rd.y) * 20.0);
+    col = mix(col, vec3(0.22, 0.255, 0.285) + vec3(0.16, 0.13, 0.10) * pow(sunAmt, 4.0), mistBand * 0.48);
+
+    return col;
+  }
+
+  // ---------- Shadow check against island for realistic water & cliff occlusion ----------
+  float islandShadow(vec3 ro, vec3 rd) {
+    float res = 1.0;
+    float t = 0.35;
+    for (int i = 0; i < 16; i++) {
+      vec3 p = ro + rd * t;
+      if (p.y > 9.5) break;
+      float h = terrainHeight(p.xz, 0);
+      float diff = p.y - h;
+      if (diff < 0.01) return 0.18;
+      res = min(res, clamp(4.5 * diff / t, 0.18, 1.0));
+      t += clamp(diff * 0.75, 0.32, 2.2);
+    }
+    return res;
+  }
+
+  // ---------- Terrain raymarch (bounded strictly to island zone) ----------
+  float marchTerrain(vec3 ro, vec3 rd, float maxT) {
+    float t = 5.0;
+    float prevT = t;
+    float endT = min(maxT, 44.0);
+    // Start inside the bounding region cleanly with exact ray-box entry when possible
+    for (int i = 0; i < 88; i++) {
+      if (t > endT) break;
+      vec3 p = ro + rd * t;
+      if (p.y > 10.5 && rd.y > 0.0) break;
+      if (!inIslandBounds(p.xz)) {
+        prevT = t;
+        t += 0.85;
+        continue;
+      }
+      float h = terrainHeight(p.xz, 1);
+      float diff = p.y - h;
+      if (diff <= 0.0) {
+        // Exact bracketed sign-change binary refinement — zero floating slivers
+        float lo = prevT;
+        float hi = t;
+        for (int j = 0; j < 7; j++) {
+          float mid = 0.5 * (lo + hi);
+          vec3 mp = ro + rd * mid;
+          if (mp.y <= terrainHeight(mp.xz, 1)) hi = mid;
+          else lo = mid;
+        }
+        return hi;
+      }
+      prevT = t;
+      t += clamp(diff * 0.28, 0.08, 0.45);
+    }
+    return -1.0;
+  }
+
+  // ---------- Ocean surface raymarch (analytical top-plane skip) ----------
+  float marchOcean(vec3 ro, vec3 rd, float maxT) {
+    if (rd.y >= 0.045) return -1.0;
+
+    float tMin = 0.0;
+    if (ro.y > SEA_MAX_H && rd.y < 0.0) {
+      tMin = (SEA_MAX_H - ro.y) / rd.y;
+    }
+    if (tMin > maxT) return -1.0;
+
+    float t = max(0.15, tMin);
+    float prevT = t;
+    float prevDiff = 1.0;
+
+    for (int i = 0; i < 52; i++) {
+      if (t > maxT) break;
+      vec3 p = ro + rd * t;
+      float h = oceanHeightFast(p.xz, u_time);
+      float diff = p.y - h;
+      if (diff < 0.01) {
+        // Binary refinement for crisp wave crests
+        float lo = prevT;
+        float hi = t;
+        for (int j = 0; j < 6; j++) {
+          float mid = 0.5 * (lo + hi);
+          vec3 mp = ro + rd * mid;
+          if (mp.y < oceanHeightFast(mp.xz, u_time)) hi = mid;
+          else lo = mid;
+        }
+        return hi;
+      }
+      prevT = t;
+      prevDiff = diff;
+      t += max(0.07, diff * 0.54 + t * 0.014);
+    }
+    // Smooth horizon intersection fallback when looking near sea level
+    if (rd.y < -0.002) {
+      float tPlane = -ro.y / rd.y;
+      if (tPlane > 0.0 && tPlane < maxT) return tPlane;
+    }
+    return -1.0;
+  }
+
+  // ---------- ACES Filmic Tonemapping ----------
+  vec3 aces(vec3 x) {
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
+
+  void main() {
+    vec2 frag = gl_FragCoord.xy;
+    vec2 uv = (frag - 0.5 * u_res) / min(u_res.x, u_res.y);
+
+    float t = u_time;
+    vec3 sun = normalize(SUN_DIR);
+
+    // Slow, heavy cinematic boat/headland drift + subtle damped mouse parallax
+    float swellBob = sin(t * 0.42) * 0.12 + sin(t * 0.21 + 1.2) * 0.06;
+    vec3 ro = vec3(
+      -2.2 + sin(t * 0.13) * 0.38 + (u_mouse.x - 0.5) * 1.15,
+      2.35 + swellBob + (u_mouse.y - 0.5) * 0.35,
+      -8.5 + cos(t * 0.11) * 0.42
+    );
+
+    // Frame main semi-rocky island in right-center; keep left water calm & open for minimal type
+    vec3 target = vec3(
+      2.8 + (u_mouse.x - 0.5) * 0.8,
+      1.65 + (u_mouse.y - 0.5) * 0.3,
+      19.5
+    );
+
+    vec3 fwd = normalize(target - ro);
+    vec3 worldUp = vec3(0.0, 1.0, 0.0);
+    vec3 right = normalize(cross(worldUp, fwd));
+    vec3 up = cross(fwd, right);
+
+    // Tiny horizon roll (< 0.006 rad) for organic handheld/vessel feel
+    float roll = sin(t * 0.27) * 0.0055;
+    vec3 rRoll = right * cos(roll) + up * sin(roll);
+    vec3 uRoll = -right * sin(roll) + up * cos(roll);
+
+    // 35mm-ish natural field of view
+    vec3 rd = normalize(fwd * 1.62 + rRoll * uv.x + uRoll * uv.y);
+
+    vec3 skyCol = getSky(rd, t);
+    vec3 col = skyCol;
+
+    // Intersect both ocean and island
+    float tLand = marchTerrain(ro, rd, 48.0);
+    float maxOceanT = (tLand > 0.0) ? min(tLand + 0.5, FAR_DIST) : FAR_DIST;
+    float tSea = marchOcean(ro, rd, maxOceanT);
+
+    bool hitLand = (tLand > 0.0) && (tSea < 0.0 || tLand < tSea);
+    bool hitSea = (tSea > 0.0) && !hitLand;
+
+    float distHit = FAR_DIST;
+
+    if (hitLand) {
+      distHit = tLand;
+      vec3 p = ro + rd * tLand;
+      vec3 n = terrainNormal(p);
+      vec3 v = -rd;
+
+      // Multi-scale rock variation & cavity AO
+      float macroRock = fbm(p.xz * 0.38 + p.y * 0.25);
+      float fineRock = fbmFine(p.xz * 2.1 + vec2(p.y * 1.4));
+      float strata = 0.5 + 0.5 * sin(p.y * 4.4 + macroRock * 5.8);
+
+      // Wet shoreline zone driven by live wave surge
+      float waveHere = oceanHeightFast(p.xz, t);
+      float surgeZone = smoothstep(1.05, -0.05, p.y - max(0.0, waveHere) - 0.1 * fineRock);
+
+      // Rich dark volcanic basalt rock with deep crevices
+      vec3 basalt = mix(vec3(0.012, 0.014, 0.018), vec3(0.052, 0.054, 0.058), macroRock * 0.66 + strata * 0.34);
+      basalt *= 0.68 + 0.62 * fineRock;
+
+      // Muted wind-swept North Atlantic coastal turf/moss on upper gentler ledges ("semi-rocky")
+      float grassMask = smoothstep(1.4, 2.75, p.y)
+                      * smoothstep(0.50, 0.78, n.y)
+                      * smoothstep(0.24, 0.66, fbm(p.xz * 0.48 + 7.1));
+      vec3 turf = mix(vec3(0.016, 0.028, 0.018), vec3(0.044, 0.058, 0.032), fineRock);
+      vec3 albedo = mix(basalt, turf, grassMask);
+
+      // Strong wet darkening near crashing surf so cliff bases glisten darkly
+      albedo = mix(albedo, albedo * 0.34, surgeZone);
+
+      // Sharper ambient occlusion inside cliff crevices & overhangs
+      float hAo = terrainHeight(p.xz + n.xz * 0.55, 0);
+      float ao = clamp(1.0 - max(0.0, hAo - p.y) * 0.72, 0.22, 1.0);
+      ao *= smoothstep(-0.7, 1.4, p.y + 0.5);
+
+      // Dramatic overcast raking light + subtle backlit rim light along basalt ridges
+      float sh = islandShadow(p + n * 0.08, sun);
+      float diff = max(dot(n, sun), 0.0) * sh;
+      float hemi = 0.5 + 0.5 * n.y;
+      float rim = pow(1.0 - max(dot(n, v), 0.0), 3.4) * smoothstep(-0.15, 0.65, dot(v, -sun));
+
+      vec3 ambient = mix(vec3(0.026, 0.036, 0.048), vec3(0.14, 0.175, 0.21), hemi) * ao;
+      vec3 sunCol = vec3(0.95, 0.86, 0.74) * 1.15;
+
+      col = albedo * (ambient + sunCol * diff);
+      col += vec3(0.22, 0.26, 0.30) * rim * 0.18 * (0.4 + 0.6 * hemi);
+
+      // Wet basalt Fresnel specular sheen glistening from overcast sky & sun break
+      vec3 hVec = normalize(sun + v);
+      float fres = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+      float wetSpec = pow(max(dot(n, hVec), 0.0), mix(24.0, 110.0, surgeZone)) * sh;
+      col += mix(0.02, 0.38, surgeZone) * getSky(reflect(-v, n), t) * fres * ao;
+      col += vec3(0.88, 0.86, 0.82) * wetSpec * mix(0.06, 0.65, surgeZone);
+
+      // Crisp, patchy whitewater foam hugging tightly at the rock waterline
+      float splashNoise = fbmFine(p.xz * 3.4 - vec2(t * 0.26, t * 0.16) + p.y * 1.4);
+      float splashCrest = max(0.0, waveHere) + 0.08;
+      float splashLine = smoothstep(0.18, -0.05, p.y - splashCrest - (splashNoise - 0.5) * 0.36);
+      float rockFoam = splashLine * smoothstep(0.44, 0.78, splashNoise + 0.2 * smoothstep(-0.08, 0.22, waveHere));
+      vec3 foamCol = vec3(0.78, 0.82, 0.86) * (0.52 + 0.48 * hemi + 0.28 * diff);
+      col = mix(col, foamCol, clamp(rockFoam * 0.95, 0.0, 1.0));
+    } else if (hitSea) {
+      distHit = tSea;
+      vec3 p = ro + rd * tSea;
+      float shoreFactor;
+      float waveH;
+      vec3 n = oceanNormal(p.xz, t, tSea, shoreFactor, waveH);
+
+      // Preserve crisp wave ripples farther out
+      float distFade = exp(-tSea * 0.0085);
+      n = normalize(mix(vec3(0.0, 1.0, 0.0), n, 0.48 + 0.52 * distFade));
+
+      vec3 v = -rd;
+      float ndotv = max(dot(n, v), 0.0);
+      float fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
+
+      // Sky reflection, darkened beneath the looming rocky island
+      vec3 reflDir = reflect(-v, n);
+      reflDir.y = max(reflDir.y, 0.012);
+      vec3 refl = getSky(reflDir, t);
+      float reflOcc = islandShadow(p + vec3(0.0, 0.08, 0.0), reflDir);
+      refl *= mix(0.28, 1.0, reflOcc);
+
+      // Deep cold North Atlantic water body + backlit emerald-slate subsurface scattering
+      vec3 deepCol = vec3(0.003, 0.011, 0.016);
+      vec3 shallowCol = vec3(0.014, 0.044, 0.048);
+      float waterDepth = max(0.0, waveH - terrainHeight(p.xz, 0));
+      vec3 bodyCol = mix(shallowCol, deepCol, smoothstep(0.25, 3.0, waterDepth));
+
+      float sssMask = pow(max(dot(v, -sun + n * 0.6), 0.0), 3.2)
+                    * smoothstep(-0.08, 0.85, waveH)
+                    * (0.35 + 0.65 * shoreFactor);
+      vec3 sss = vec3(0.036, 0.105, 0.095) * sssMask * 1.65;
+
+      // Shadow cast by island across nearshore waves
+      float sh = islandShadow(p + vec3(0.0, 0.12, 0.0), sun);
+      float diff = clamp(dot(n, sun) * 0.58 + 0.42, 0.0, 1.0);
+      vec3 water = bodyCol * (0.4 + 0.6 * diff * sh) + sss;
+
+      // Crisp specular glint path along moving swells
+      vec3 hVec = normalize(sun + v);
+      float specTight = pow(max(dot(n, hVec), 0.0), 260.0) * sh;
+      float specBroad = pow(max(dot(n, hVec), 0.0), 32.0) * sh;
+      vec3 spec = vec3(1.0, 0.92, 0.80) * specTight * 2.4
+                + vec3(0.38, 0.42, 0.46) * specBroad * 0.2;
+
+      col = mix(water, refl, clamp(fresnel * 0.94, 0.03, 0.95)) + spec;
+
+      // -------- High-contrast shoreline breaking whitewater & lacy seafoam --------
+      float rockH = terrainHeight(p.xz, 0);
+      float clearance = waveH - rockH;
+
+      float crashBand = 1.0 - smoothstep(-0.08, 1.2, clearance);
+      float surfZone = 1.0 - smoothstep(0.1, 2.8, clearance);
+
+      vec2 fUv = p.xz * 1.15 - vec2(-0.26, 0.78) * t * 0.36;
+      float fMacro = fbmFine(fUv * 0.9);
+      float fCell = fbmFine(fUv * 3.1 + vec2(fMacro * 1.8));
+      float lace = smoothstep(0.46, 0.76, fCell) * (0.3 + 0.7 * smoothstep(0.32, 0.72, fMacro));
+
+      float surgePulse = 0.5 + 0.5 * sin(t * 1.4 + p.x * 0.42 - p.z * 0.48 + fMacro * 2.4);
+      float shoreFoam = clamp(
+        crashBand * smoothstep(0.28, 0.74, fMacro) * (0.65 + 0.65 * surgePulse)
+        + surfZone * lace * (0.7 + 0.4 * surgePulse),
+        0.0,
+        1.0
+      );
+
+      float steepness = 1.0 - n.y;
+      float whitecap = smoothstep(0.34, 0.84, waveH)
+                     * smoothstep(0.05, 0.22, steepness)
+                     * smoothstep(0.48, 0.78, fCell);
+      float foam = clamp(max(shoreFoam, whitecap * 0.7), 0.0, 1.0);
+
+      float foamLight = 0.52 + 0.48 * (0.5 + 0.5 * n.y) + 0.28 * sh * max(dot(n, sun), 0.0);
+      vec3 foamCol = vec3(0.76, 0.81, 0.85) * foamLight;
+      col = mix(col, foamCol, foam * 0.9 * (0.4 + 0.6 * distFade));
+    }
+
+    // ---------- Delicate low sea spray mist around rock impact points ----------
+    float mistZoneDist = length(ro + rd * min(distHit, 22.0) - vec3(4.0, 0.65, 18.2));
+    float sprayMist = exp(-mistZoneDist * mistZoneDist * 0.011) * smoothstep(2.6, 0.0, abs(rd.y * distHit + ro.y - 0.55));
+    float sprayNoise = fbm(vec2(rd.x * 8.0 + t * 0.05, rd.y * 14.0 - t * 0.02));
+    col = mix(col, vec3(0.34, 0.39, 0.43), sprayMist * (0.16 + 0.26 * sprayNoise) * (hitLand || hitSea ? 0.36 : 0.14));
+
+    // ---------- Restrained aerial perspective (keeps basalt island dark & sculptural) ----------
+    float fogAmt = 1.0 - exp(-distHit * 0.0085);
+    vec3 fogCol = mix(getSky(vec3(rd.x, max(rd.y, 0.01), rd.z), t), vec3(0.16, 0.20, 0.235), 0.35);
+    col = mix(col, fogCol, clamp(fogAmt, 0.0, 0.95));
+
+    // Smooth far horizon merge into mist
+    if (hitSea) {
+      float hBlend = smoothstep(58.0, FAR_DIST, distHit);
+      col = mix(col, skyCol, hBlend * 0.92);
+    }
+
+    // ---------- Cinema Grade: ACES Filmic, rich blacks, subtle 35mm grain ----------
+    col *= 1.18;
+    col = aces(col);
+
+    // Subtle dramatic cinema S-curve contrast & restrained color grade
+    col = pow(max(col, 0.0), vec3(1.06, 1.045, 1.02));
+    col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 0.92);
+
+    // Linear -> sRGB
+    col = pow(max(col, 0.0), vec3(1.0 / 2.2));
+
+    // Gentle lens vignette framing the cinema shot
+    vec2 vigUv = frag / u_res - 0.5;
+    float vig = 1.0 - dot(vigUv * vec2(1.05, 1.15), vigUv * vec2(1.05, 1.15)) * 0.62;
+    col *= clamp(vig, 0.48, 1.0);
+
+    // Fine animated 35mm film grain (eliminates sky/mist banding)
+    float grain = (hash12(frag + fract(t * 7.31) * 100.0) - 0.5) * 0.022;
+    col = clamp(col + grain, 0.0, 1.0);
+
+    fragColor = vec4(col, 1.0);
+  }
+  `;
+
+  function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+    const shader = gl.createShader(type);
+    if (!shader) return null;
+    gl.shaderSource(shader, src);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      console.error('OceanCinema shader compile error:', gl.getShaderInfoLog(shader));
+      gl.deleteShader(shader);
+      return null;
+    }
+    return shader;
+  }
+
+  function initOceanCinema() {
+    const wrap = document.getElementById('ocean-cinema-wrap');
+    const canvas = document.getElementById('ocean-gl-canvas') as HTMLCanvasElement | null;
+    if (!wrap || !canvas) return;
+
+    const gl = canvas.getContext('webgl2', {
+      antialias: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
+    });
+
+    if (!gl) {
+      console.warn('WebGL2 unavailable — falling back to CSS atmospheric backdrop.');
+      return;
+    }
+
+    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+    if (!vs || !fs) return;
+
+    const program = gl.createProgram();
+    if (!program) return;
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('OceanCinema program link error:', gl.getProgramInfoLog(program));
+      return;
+    }
+
+    gl.useProgram(program);
+    const uRes = gl.getUniformLocation(program, 'u_res');
+    const uTime = gl.getUniformLocation(program, 'u_time');
+    const uMouse = gl.getUniformLocation(program, 'u_mouse');
+
+    // WebGL2 requires a VAO bound when drawing with gl_VertexID
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let renderScale = Math.min(window.devicePixelRatio || 1, 1.5);
+    let width = 1;
+    let height = 1;
+    let rafId = 0;
+    let visible = true;
+    let tabVisible = !document.hidden;
+
+    const mouseTarget = { x: 0.5, y: 0.5 };
+    const mouseSmooth = { x: 0.5, y: 0.5 };
+
+    // FPS monitor to gracefully drop DPR scale to 1.0 if frame times struggle
+    let frameTimes = 0;
+    let frameCount = 0;
+    let scaledDown = false;
+    let startTime = performance.now() - 4800; // start mid-swell for instant drama
+    let lastNow = performance.now();
+
+    function resize() {
+      const rect = wrap!.getBoundingClientRect();
+      width = Math.max(1, Math.floor(rect.width * renderScale));
+      height = Math.max(1, Math.floor(rect.height * renderScale));
+      canvas!.width = width;
+      canvas!.height = height;
+      gl!.viewport(0, 0, width, height);
+    }
+
+    function drawFrame(now: number) {
+      const dt = Math.min(0.1, (now - lastNow) * 0.001);
+      lastNow = now;
+
+      // Very gentle damped parallax
+      const lerp = 1 - Math.exp(-dt * 2.2);
+      mouseSmooth.x += (mouseTarget.x - mouseSmooth.x) * lerp;
+      mouseSmooth.y += (mouseTarget.y - mouseSmooth.y) * lerp;
+
+      gl!.uniform2f(uRes, width, height);
+      gl!.uniform1f(uTime, (now - startTime) * 0.001);
+      gl!.uniform2f(uMouse, mouseSmooth.x, mouseSmooth.y);
+      gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+    }
+
+    function loop(now: number) {
+      if (!visible || !tabVisible) return;
+
+      const frameMs = now - lastNow;
+      if (!scaledDown && renderScale > 1.0 && frameMs > 0 && frameMs < 250) {
+        frameTimes += frameMs;
+        frameCount += 1;
+        if (frameCount >= 30) {
+          const avgFps = 1000 / (frameTimes / frameCount);
+          if (avgFps < 40) {
+            renderScale = 1.0;
+            scaledDown = true;
+            resize();
+          }
+          frameTimes = 0;
+          frameCount = 0;
+        }
+      }
+
+      drawFrame(now);
+      rafId = requestAnimationFrame(loop);
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      mouseTarget.x = Math.min(1, Math.max(0, e.clientX / window.innerWidth));
+      mouseTarget.y = Math.min(1, Math.max(0, 1 - e.clientY / window.innerHeight));
+    };
+
+    const onResize = () => {
+      resize();
+      if (reducedMotion || !visible || !tabVisible) {
+        drawFrame(performance.now());
+      }
+    };
+
+    const onVisibility = () => {
+      tabVisible = !document.hidden;
+      if (tabVisible && visible && !reducedMotion) {
+        lastNow = performance.now();
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(loop);
+      } else {
+        cancelAnimationFrame(rafId);
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        visible = entries.some((e) => e.isIntersecting);
+        if (visible && tabVisible && !reducedMotion) {
+          lastNow = performance.now();
+          cancelAnimationFrame(rafId);
+          rafId = requestAnimationFrame(loop);
+        } else {
+          cancelAnimationFrame(rafId);
+        }
+      },
+      { threshold: 0.02 }
+    );
+
+    resize();
+    drawFrame(performance.now());
+
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('visibilitychange', onVisibility);
+    observer.observe(wrap);
+
+    if (!reducedMotion) {
+      rafId = requestAnimationFrame(loop);
+    }
+
+    document.addEventListener(
+      'astro:before-swap',
+      () => {
+        cancelAnimationFrame(rafId);
+        window.removeEventListener('resize', onResize);
+        window.removeEventListener('pointermove', onPointerMove);
+        document.removeEventListener('visibilitychange', onVisibility);
+        observer.disconnect();
+        gl.deleteVertexArray(vao);
+        gl.deleteProgram(program);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+      },
+      { once: true }
+    );
+  }
+
+  initOceanCinema();
+</script>
