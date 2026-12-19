@@ -1,122 +1,36 @@
 @import "tailwindcss";
 
 :root {
-  --bg-abyss: #050b14;
-  --bg-ocean: #091423;
-  --bg-surface: #0f1f33;
-  --border-slate: rgba(56, 189, 248, 0.14);
-  --accent-foam: #2dd4bf;
-  --accent-sky: #38bdf8;
-  --accent-brass: #f59e0b;
-  --text-primary: #f1f5f9;
-  --text-muted: #94a3b8;
+  --bg: #07090c;
+  --text: #e8ecef;
+  --muted: #8d98a3;
+  --hairline: rgba(232, 236, 239, 0.11);
 }
 
 @layer base {
   html {
     scroll-behavior: smooth;
-    background-color: var(--bg-abyss);
-    color: var(--text-primary);
-    font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
   body {
-    background-color: var(--bg-abyss);
-    color: var(--text-primary);
+    background-color: var(--bg);
+    color: var(--text);
     overflow-x: hidden;
   }
 
-  h1, h2, h3, h4, .font-display {
-    font-family: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
-  }
-
-  code, pre, .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
   ::selection {
-    background-color: rgba(45, 212, 191, 0.28);
-    color: #f8fafc;
+    background-color: rgba(232, 236, 239, 0.18);
+    color: #ffffff;
   }
-}
-
-.nautical-grid {
-  background-image:
-    linear-gradient(to right, rgba(56, 189, 248, 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
-  background-size: 64px 64px;
-}
-
-.nautical-card {
-  background: linear-gradient(155deg, rgba(15, 31, 51, 0.72) 0%, rgba(9, 20, 35, 0.82) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.14);
-  box-shadow: 0 20px 50px -24px rgba(2, 6, 14, 0.9);
-  backdrop-filter: blur(12px);
-}
-
-.nautical-card:hover {
-  border-color: rgba(45, 212, 191, 0.34);
-}
-
-@keyframes beacon-sweep {
-  0%, 100% {
-    opacity: 0.28;
-    transform: rotate(-16deg) scaleX(0.92);
-  }
-  45% {
-    opacity: 0.62;
-    transform: rotate(12deg) scaleX(1.06);
-  }
-  70% {
-    opacity: 0.34;
-    transform: rotate(22deg) scaleX(0.86);
-  }
-}
-
-@keyframes beacon-pulse {
-  0%, 100% {
-    opacity: 0.75;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.22);
-  }
-}
-
-@keyframes subtle-float {
-  0%, 100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-4px);
-  }
-}
-
-.animate-beacon-sweep {
-  transform-origin: 0% 50%;
-  animation: beacon-sweep 11s ease-in-out infinite;
-}
-
-.animate-beacon-pulse {
-  transform-origin: center;
-  animation: beacon-pulse 3.6s ease-in-out infinite;
-}
-
-.animate-subtle-float {
-  animation: subtle-float 6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
-  }
-
-  .animate-beacon-sweep,
-  .animate-beacon-pulse,
-  .animate-subtle-float {
-    animation: none;
   }
 }

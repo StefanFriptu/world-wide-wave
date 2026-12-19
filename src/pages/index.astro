@@ -1,22 +1,143 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import Navbar from '../components/Navbar.astro';
-import Hero from '../components/Hero.astro';
-import OriginStory from '../components/OriginStory.astro';
-import Experience from '../components/Experience.astro';
-import Capabilities from '../components/Capabilities.astro';
-import ContactHarbor from '../components/ContactHarbor.astro';
-import Footer from '../components/Footer.astro';
+import OceanCinema from '../components/OceanCinema.astro';
+import { siteConfig } from '../config/site';
+
+const year = new Date().getFullYear();
 ---
 
 <Layout>
-  <Navbar />
-  <main>
-    <Hero />
-    <OriginStory />
-    <Experience />
-    <Capabilities />
-    <ContactHarbor />
+  <!-- Viewport 1: Full-bleed WebGL2 Coastal Cinema Frame -->
+  <section class="relative flex min-h-[100svh] flex-col justify-between overflow-hidden">
+    <OceanCinema />
+
+    <!-- Subtle bottom transition & whisper-quiet left text legibility scrim -->
+    <div
+      class="pointer-events-none absolute inset-0"
+      aria-hidden="true"
+      style="background:
+        linear-gradient(to top, #07090c 0%, rgba(7, 9, 12, 0.55) 7%, rgba(7, 9, 12, 0) 18%),
+        radial-gradient(ellipse 52% 45% at 14% 92%, rgba(7, 9, 12, 0.52) 0%, rgba(7, 9, 12, 0) 100%),
+        linear-gradient(to bottom, rgba(7, 9, 12, 0.34) 0%, rgba(7, 9, 12, 0) 18%);"
+    ></div>
+
+    <!-- Minimal top bar -->
+    <header class="relative z-10 flex items-center justify-between px-6 py-7 sm:px-12 sm:py-9">
+      <a
+        href="#"
+        class="text-[11px] font-medium tracking-[0.3em] text-[#e8ecef]/92 uppercase transition-colors hover:text-white sm:text-xs"
+      >
+        {siteConfig.name}
+      </a>
+
+      <nav class="flex items-center gap-7 sm:gap-9" aria-label="Primary">
+        <a
+          href="#about"
+          class="text-xs font-light tracking-[0.06em] text-white/75 transition-colors hover:text-white"
+        >
+          About
+        </a>
+        <a
+          href="#contact"
+          class="text-xs font-light tracking-[0.06em] text-white/75 transition-colors hover:text-white"
+        >
+          Contact
+        </a>
+      </nav>
+    </header>
+
+    <!-- Quiet lower-left frame caption -->
+    <div class="relative z-10 flex items-end justify-between px-6 pb-12 sm:px-12 sm:pb-16">
+      <div class="max-w-xl">
+        <h1 class="text-2xl font-light leading-[1.2] tracking-[-0.015em] text-[#eef2f5] sm:text-[1.9rem]">
+          {siteConfig.slogan}
+        </h1>
+        <p class="mt-2 text-sm font-light tracking-[0.01em] text-[#d0d8df]/75">
+          {siteConfig.subtitle}
+        </p>
+      </div>
+
+      <!-- Hairline scroll cue -->
+      <a
+        href="#about"
+        aria-label="Scroll to about"
+        class="hidden h-12 w-px bg-gradient-to-b from-white/0 via-white/35 to-white/70 transition-opacity hover:opacity-100 opacity-65 sm:block"
+      ></a>
+    </div>
+  </section>
+
+  <!-- Below the Fold: Quiet Single-Column Editorial Dossier -->
+  <main class="mx-auto max-w-xl px-6 py-28 sm:py-36">
+    <!-- About -->
+    <section id="about" class="scroll-mt-20">
+      <p class="text-[11px] font-normal tracking-[0.24em] text-[#6d7782] uppercase">
+        {siteConfig.name}
+      </p>
+      <div class="mt-7 space-y-6 text-[15px] font-light leading-[1.82] text-[#c5ced6] sm:text-base">
+        {siteConfig.about.map((paragraph) => (
+          <p>{paragraph}</p>
+        ))}
+      </div>
+    </section>
+
+    <!-- Background / Experience -->
+    <section class="mt-24 sm:mt-28">
+      <p class="text-[11px] font-normal tracking-[0.24em] text-[#6d7782] uppercase">
+        Background
+      </p>
+      <div class="mt-6 border-b border-white/10">
+        {siteConfig.experience.map((item) => (
+          <div class="border-t border-white/10 py-6">
+            <div class="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+              <div class="flex flex-wrap items-baseline gap-x-2.5">
+                <h2 class="text-base font-normal text-[#e8ecef]">{item.company}</h2>
+                <span class="text-sm font-light text-[#8d98a3]">{item.role}</span>
+              </div>
+              <span class="text-xs font-light tracking-[0.04em] text-[#6d7782]">
+                {item.period}
+              </span>
+            </div>
+            <p class="mt-2 text-sm font-light leading-relaxed text-[#8d98a3]">
+              {item.note}
+            </p>
+          </div>
+        ))}
+      </div>
+    </section>
+
+    <!-- Contact -->
+    <section id="contact" class="mt-24 scroll-mt-20 sm:mt-28">
+      <p class="text-[11px] font-normal tracking-[0.24em] text-[#6d7782] uppercase">
+        Contact
+      </p>
+      <div class="mt-6 flex flex-wrap items-center gap-x-7 gap-y-3 text-sm font-light">
+        <a
+          href={`mailto:${siteConfig.contact.email}`}
+          class="text-[#e8ecef] underline decoration-white/25 underline-offset-[6px] transition-colors hover:text-white hover:decoration-white/75"
+        >
+          {siteConfig.contact.email}
+        </a>
+        <a
+          href={siteConfig.contact.github}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-[#8d98a3] underline decoration-white/15 underline-offset-[6px] transition-colors hover:text-[#e8ecef] hover:decoration-white/50"
+        >
+          GitHub
+        </a>
+        <a
+          href={siteConfig.contact.linkedin}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-[#8d98a3] underline decoration-white/15 underline-offset-[6px] transition-colors hover:text-[#e8ecef] hover:decoration-white/50"
+        >
+          LinkedIn
+        </a>
+      </div>
+    </section>
+
+    <footer class="mt-28 text-xs font-light text-[#555e67]">
+      © {year} {siteConfig.name}
+    </footer>
   </main>
-  <Footer />
 </Layout>

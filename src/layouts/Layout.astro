@@ -8,36 +8,34 @@ interface Props {
 }
 
 const {
-  title = `${siteConfig.companyName} — ${siteConfig.defaultSlogan}`,
-  description = siteConfig.heroIntro,
+  title = siteConfig.name,
+  description = siteConfig.slogan,
 } = Astro.props;
 ---
 
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
-    <meta name="theme-color" content="#050b14" />
+    <meta name="theme-color" content="#07090c" />
 
-    <!-- OpenGraph -->
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content={siteConfig.companyName} />
 
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500&display=swap"
       rel="stylesheet"
     />
 
     <title>{title}</title>
   </head>
-  <body class="min-h-screen bg-[#050b14] text-slate-100 antialiased">
+  <body class="bg-[#07090c] text-[#e8ecef] antialiased">
     <slot />
   </body>
 </html>
