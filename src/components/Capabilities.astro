@@ -1,0 +1,85 @@
+---
+import { siteConfig } from '../config/site';
+---
+
+<section id="craft" class="relative scroll-mt-20 border-t border-slate-800/60 py-24 sm:py-28">
+  <div class="mx-auto max-w-6xl px-6 sm:px-8">
+    <div class="mb-14 max-w-2xl">
+      <p class="font-mono text-xs font-medium tracking-[0.2em] text-teal-300/90 uppercase">
+        03 // CRAFT &amp; CAPABILITIES
+      </p>
+      <h2 class="mt-3 font-display text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl">
+        What Tortuga Bytes Builds
+      </h2>
+      <p class="mt-4 text-base leading-relaxed text-slate-300">
+        Focused software engineering for teams that value reliability, clean architecture, and direct
+        senior execution — without agency fluff.
+      </p>
+    </div>
+
+    <div class="grid gap-6 md:grid-cols-2">
+      {siteConfig.capabilities.map((cap) => (
+        <article class="nautical-card group flex flex-col rounded-2xl p-6 transition-all duration-300 hover:-translate-y-0.5 sm:p-8">
+          <div class="flex items-start justify-between gap-4">
+            <div class="flex h-12 w-12 items-center justify-center rounded-xl border border-teal-400/25 bg-[#0a1b30] text-teal-300 transition-colors group-hover:border-teal-300/55 group-hover:text-teal-200">
+              {cap.icon === 'compass' && (
+                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9.5" />
+                  <polygon points="16.2 7.8 14 14 7.8 16.2 10 10 16.2 7.8" />
+                </svg>
+              )}
+              {cap.icon === 'helm' && (
+                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="5" />
+                  <circle cx="12" cy="12" r="9" stroke-dasharray="2 2" />
+                  <line x1="12" y1="1.5" x2="12" y2="7" />
+                  <line x1="12" y1="17" x2="12" y2="22.5" />
+                  <line x1="1.5" y1="12" x2="7" y2="12" />
+                  <line x1="17" y1="12" x2="22.5" y2="12" />
+                  <line x1="4.6" y1="4.6" x2="8.5" y2="8.5" />
+                  <line x1="15.5" y1="15.5" x2="19.4" y2="19.4" />
+                  <line x1="19.4" y1="4.6" x2="15.5" y2="8.5" />
+                  <line x1="8.5" y1="15.5" x2="4.6" y2="19.4" />
+                </svg>
+              )}
+              {cap.icon === 'waves' && (
+                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 7c2.5-2.2 5-2.2 7.5 0s5 2.2 7.5 0 3.5-1.6 5-0.8" />
+                  <path d="M2 12.5c2.5-2.2 5-2.2 7.5 0s5 2.2 7.5 0 3.5-1.6 5-0.8" />
+                  <path d="M2 18c2.5-2.2 5-2.2 7.5 0s5 2.2 7.5 0 3.5-1.6 5-0.8" />
+                </svg>
+              )}
+              {cap.icon === 'anchor' && (
+                <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="5" r="2.75" />
+                  <line x1="12" y1="21.5" x2="12" y2="7.75" />
+                  <line x1="8.5" y1="10.5" x2="15.5" y2="10.5" />
+                  <path d="M5 13a7 7 0 0 0 14 0" />
+                </svg>
+              )}
+            </div>
+            <span class="font-mono text-[10px] tracking-[0.16em] text-amber-300/85 uppercase">
+              {cap.subtitle}
+            </span>
+          </div>
+
+          <h3 class="mt-6 font-display text-xl font-bold text-slate-50">
+            {cap.title}
+          </h3>
+          <p class="mt-3 text-sm leading-relaxed text-slate-300 sm:text-[0.95rem]">
+            {cap.description}
+          </p>
+
+          <ul class="mt-6 space-y-2 border-t border-slate-800/80 pt-5 text-sm text-slate-300">
+            {cap.points.map((point) => (
+              <li class="flex items-center gap-2.5">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-teal-400/85"></span>
+                <span>{point}</span>
+              </li>
+            ))}
+          </ul>
+        </article>
+      ))}
+    </div>
+  </div>
+</section>
