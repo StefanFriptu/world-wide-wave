@@ -13,7 +13,7 @@
 </div>
 
 <script>
-  const VERT_SRC = `#version 300 es
+  const VERT_SRC = `
   precision highp float;
   const vec2 verts[3] = vec2[3](
     vec2(-1.0, -1.0),
@@ -25,21 +25,15 @@
   }
   `;
 
-  const FRAG_SRC = `#version 300 es
-  precision highp float;
+  const GLSL_VERSION = '#version 300 es';
+  const TERRAIN_TEX = { width: 1120, height: 720 } as const;
+  const SCALE_FALLBACKS = [1.0, 0.75, 0.5] as const;
 
-  uniform vec2 u_res;
-  uniform float u_time;
-  uniform vec2 u_mouse;
-
-  out vec4 fragColor;
-
-  const float PI = 3.14159265359;
-  const float SEA_MAX_H = 1.48;
-  const float FAR_DIST = 190.0;
-
-  // Sun / diffused horizon break direction (behind and slightly right of island)
-  const vec3 SUN_DIR = vec3(0.32, 0.145, 0.936);
+  // Noise + static island heightfield, shared by the one-off bake pass and the scene
+  const TERRAIN_GLSL = `
+  const vec2 TERRAIN_MIN = vec2(-14.0, 9.0);
+  const vec2 TERRAIN_MAX = vec2(28.0, 36.0);
+  const vec2 TERRAIN_TEX_RES = vec2(${TERRAIN_TEX.width}.0, ${TERRAIN_TEX.height}.0);
 
   // ---------- Fast deterministic hashing & value noise ----------
   float hash12(vec2 p) {
@@ -103,28 +97,7 @@
   // Fast coarse envelope to skip empty ocean when marching terrain
   // Fast conservative bounding box around island & sea stack (no hard step discontinuity inside terrainHeight)
   bool inIslandBounds(vec2 p) {
-    return p.x > -14.0 && p.x < 28.0 && p.y > 9.0 && p.y < 36.0;
-  }
-
-  float islandEnvelope(vec2 p) {
-    vec2 q1 = p - vec2(8.2, 23.0);
-    vec2 r1 = mat2(0.93, -0.36, 0.36, 0.93) * q1;
-    vec2 e1 = r1 / vec2(17.5, 11.5);
-    float m1 = max(0.0, 1.0 - dot(e1, e1));
-
-    vec2 q2 = p - vec2(-0.4, 20.6);
-    vec2 e2 = q2 / vec2(8.5, 6.5);
-    float m2 = max(0.0, 1.0 - dot(e2, e2));
-
-    vec2 q3 = p - vec2(-5.2, 20.0);
-    vec2 e3 = q3 / vec2(4.0, 3.6);
-    float m3 = max(0.0, 1.0 - dot(e3, e3));
-
-    vec2 q4 = p - vec2(4.4, 16.5);
-    vec2 e4 = q4 / vec2(16.5, 6.8);
-    float reef = max(0.0, 1.0 - dot(e4, e4));
-
-    return max(max(m1 * 1.05, m2 * 0.62), max(m3 * 0.85, reef * 0.16));
+    return p.x > TERRAIN_MIN.x && p.x < TERRAIN_MAX.x && p.y > TERRAIN_MIN.y && p.y < TERRAIN_MAX.y;
   }
 
   float terrainHeight(vec2 p, int detail) {
@@ -176,6 +149,86 @@
 
     float h = -3.7 + max(rockNoise + reef * 0.5, reef * 1.38) + strata + micro;
     return h;
+  }
+  `;
+
+  // R = marched/shaded height (detail 1), G = smoother shadow/depth height (detail 0)
+  const BAKE_FRAG_SRC = `
+  precision highp float;
+  ${TERRAIN_GLSL}
+  out vec4 fragColor;
+
+  void main() {
+    vec2 p = mix(TERRAIN_MIN, TERRAIN_MAX, gl_FragCoord.xy / TERRAIN_TEX_RES);
+    fragColor = vec4(terrainHeight(p, 1), terrainHeight(p, 0), 0.0, 1.0);
+  }
+  `;
+
+  const FRAG_SRC = `
+  precision highp float;
+
+  uniform vec2 u_res;
+  uniform float u_time;
+  uniform vec2 u_mouse;
+
+  out vec4 fragColor;
+
+  const float PI = 3.14159265359;
+  const float SEA_MAX_H = 1.48;
+  const float SEA_MIN_H = -0.9;
+  // Measured extent of rock rising above SEA_MIN_H (peak 2.15); re-measure
+  // from the baked heightfield whenever terrainHeight changes
+  const vec3 ROCK_MIN = vec3(-7.0, SEA_MIN_H, 15.5);
+  const vec3 ROCK_MAX = vec3(17.0, 2.3, 30.0);
+  const float FAR_DIST = 190.0;
+
+  // Sun / diffused horizon break direction (behind and slightly right of island)
+  const vec3 SUN_DIR = vec3(0.32, 0.145, 0.936);
+  ${TERRAIN_GLSL}
+  #if BAKED_TERRAIN
+  uniform highp sampler2D u_terrain;
+
+  // Bilinear lookup into the baked heightfield (texelFetch: no float-filtering extension needed)
+  float terrainSample(vec2 p, int detail) {
+    if (!inIslandBounds(p)) return -4.5;
+    vec2 st = (p - TERRAIN_MIN) / (TERRAIN_MAX - TERRAIN_MIN) * TERRAIN_TEX_RES - 0.5;
+    vec2 cell = floor(st);
+    vec2 f = st - cell;
+    ivec2 last = ivec2(TERRAIN_TEX_RES) - 1;
+    ivec2 a = clamp(ivec2(cell), ivec2(0), last);
+    ivec2 b = clamp(ivec2(cell) + 1, ivec2(0), last);
+    vec2 h00 = texelFetch(u_terrain, a, 0).rg;
+    vec2 h10 = texelFetch(u_terrain, ivec2(b.x, a.y), 0).rg;
+    vec2 h01 = texelFetch(u_terrain, ivec2(a.x, b.y), 0).rg;
+    vec2 h11 = texelFetch(u_terrain, b, 0).rg;
+    vec2 h = mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+    return detail > 0 ? h.x : h.y;
+  }
+  #else
+  float terrainSample(vec2 p, int detail) {
+    return terrainHeight(p, detail);
+  }
+  #endif
+
+  float islandEnvelope(vec2 p) {
+    vec2 q1 = p - vec2(8.2, 23.0);
+    vec2 r1 = mat2(0.93, -0.36, 0.36, 0.93) * q1;
+    vec2 e1 = r1 / vec2(17.5, 11.5);
+    float m1 = max(0.0, 1.0 - dot(e1, e1));
+
+    vec2 q2 = p - vec2(-0.4, 20.6);
+    vec2 e2 = q2 / vec2(8.5, 6.5);
+    float m2 = max(0.0, 1.0 - dot(e2, e2));
+
+    vec2 q3 = p - vec2(-5.2, 20.0);
+    vec2 e3 = q3 / vec2(4.0, 3.6);
+    float m3 = max(0.0, 1.0 - dot(e3, e3));
+
+    vec2 q4 = p - vec2(4.4, 16.5);
+    vec2 e4 = q4 / vec2(16.5, 6.8);
+    float reef = max(0.0, 1.0 - dot(e4, e4));
+
+    return max(max(m1 * 1.05, m2 * 0.62), max(m3 * 0.85, reef * 0.16));
   }
 
   vec3 terrainNormal(vec3 p) {
@@ -304,7 +357,7 @@
     for (int i = 0; i < 16; i++) {
       vec3 p = ro + rd * t;
       if (p.y > 9.5) break;
-      float h = terrainHeight(p.xz, 0);
+      float h = terrainSample(p.xz, 0);
       float diff = p.y - h;
       if (diff < 0.01) return 0.18;
       res = min(res, clamp(4.5 * diff / t, 0.18, 1.0));
@@ -315,20 +368,22 @@
 
   // ---------- Terrain raymarch (bounded strictly to island zone) ----------
   float marchTerrain(vec3 ro, vec3 rd, float maxT) {
-    float t = 5.0;
+    // Exact ray-box clip to the visible rock: a ray that sinks below the
+    // lowest wave trough has already crossed the sea surface
+    vec3 safeRd = mix(rd, vec3(1e-5), lessThan(abs(rd), vec3(1e-5)));
+    vec3 tA = (ROCK_MIN - ro) / safeRd;
+    vec3 tB = (ROCK_MAX - ro) / safeRd;
+    vec3 tNear = min(tA, tB);
+    vec3 tFar = max(tA, tB);
+    float tExit = min(min(tFar.x, tFar.y), tFar.z);
+
+    float t = max(5.0, max(max(tNear.x, tNear.y), tNear.z));
     float prevT = t;
-    float endT = min(maxT, 44.0);
-    // Start inside the bounding region cleanly with exact ray-box entry when possible
+    float endT = min(min(maxT, 44.0), tExit + 0.45);
     for (int i = 0; i < 88; i++) {
       if (t > endT) break;
       vec3 p = ro + rd * t;
-      if (p.y > 10.5 && rd.y > 0.0) break;
-      if (!inIslandBounds(p.xz)) {
-        prevT = t;
-        t += 0.85;
-        continue;
-      }
-      float h = terrainHeight(p.xz, 1);
+      float h = terrainSample(p.xz, 1);
       float diff = p.y - h;
       if (diff <= 0.0) {
         // Exact bracketed sign-change binary refinement — zero floating slivers
@@ -337,7 +392,7 @@
         for (int j = 0; j < 7; j++) {
           float mid = 0.5 * (lo + hi);
           vec3 mp = ro + rd * mid;
-          if (mp.y <= terrainHeight(mp.xz, 1)) hi = mid;
+          if (mp.y <= terrainSample(mp.xz, 1)) hi = mid;
           else lo = mid;
         }
         return hi;
@@ -351,6 +406,8 @@
   // ---------- Ocean surface raymarch (analytical top-plane skip) ----------
   float marchOcean(vec3 ro, vec3 rd, float maxT) {
     if (rd.y >= 0.045) return -1.0;
+    // From above the tallest crest, only a downward ray can meet the sea
+    if (rd.y >= 0.0 && ro.y > SEA_MAX_H) return -1.0;
 
     float tMin = 0.0;
     if (ro.y > SEA_MAX_H && rd.y < 0.0) {
@@ -436,9 +493,6 @@
     // 35mm-ish natural field of view
     vec3 rd = normalize(fwd * 1.62 + rRoll * uv.x + uRoll * uv.y);
 
-    vec3 skyCol = getSky(rd, t);
-    vec3 col = skyCol;
-
     // Intersect both ocean and island
     float tLand = marchTerrain(ro, rd, 48.0);
     float maxOceanT = (tLand > 0.0) ? min(tLand + 0.5, FAR_DIST) : FAR_DIST;
@@ -446,8 +500,14 @@
 
     bool hitLand = (tLand > 0.0) && (tSea < 0.0 || tLand < tSea);
     bool hitSea = (tSea > 0.0) && !hitLand;
+    bool hitNothing = !hitLand && !hitSea;
 
     float distHit = FAR_DIST;
+
+    // Only open sky and the far horizon merge need the primary sky sample
+    vec3 skyCol = vec3(0.0);
+    if (hitNothing || (hitSea && tSea > 58.0)) skyCol = getSky(rd, t);
+    vec3 col = skyCol;
 
     if (hitLand) {
       distHit = tLand;
@@ -479,7 +539,7 @@
       albedo = mix(albedo, albedo * 0.34, surgeZone);
 
       // Sharper ambient occlusion inside cliff crevices & overhangs
-      float hAo = terrainHeight(p.xz + n.xz * 0.55, 0);
+      float hAo = terrainSample(p.xz + n.xz * 0.55, 0);
       float ao = clamp(1.0 - max(0.0, hAo - p.y) * 0.72, 0.22, 1.0);
       ao *= smoothstep(-0.7, 1.4, p.y + 0.5);
 
@@ -534,7 +594,8 @@
       // Deep cold North Atlantic water body + backlit emerald-slate subsurface scattering
       vec3 deepCol = vec3(0.003, 0.011, 0.016);
       vec3 shallowCol = vec3(0.014, 0.044, 0.048);
-      float waterDepth = max(0.0, waveH - terrainHeight(p.xz, 0));
+      float rockH = terrainSample(p.xz, 0);
+      float waterDepth = max(0.0, waveH - rockH);
       vec3 bodyCol = mix(shallowCol, deepCol, smoothstep(0.25, 3.0, waterDepth));
 
       float sssMask = pow(max(dot(v, -sun + n * 0.6), 0.0), 3.2)
@@ -557,7 +618,6 @@
       col = mix(water, refl, clamp(fresnel * 0.94, 0.03, 0.95)) + spec;
 
       // -------- High-contrast shoreline breaking whitewater & lacy seafoam --------
-      float rockH = terrainHeight(p.xz, 0);
       float clearance = waveH - rockH;
 
       float crashBand = 1.0 - smoothstep(-0.08, 1.2, clearance);
@@ -591,11 +651,13 @@
     float mistZoneDist = length(ro + rd * min(distHit, 22.0) - vec3(4.0, 0.65, 18.2));
     float sprayMist = exp(-mistZoneDist * mistZoneDist * 0.011) * smoothstep(2.6, 0.0, abs(rd.y * distHit + ro.y - 0.55));
     float sprayNoise = fbm(vec2(rd.x * 8.0 + t * 0.05, rd.y * 14.0 - t * 0.02));
-    col = mix(col, vec3(0.34, 0.39, 0.43), sprayMist * (0.16 + 0.26 * sprayNoise) * (hitLand || hitSea ? 0.36 : 0.14));
+    col = mix(col, vec3(0.34, 0.39, 0.43), sprayMist * (0.16 + 0.26 * sprayNoise) * (hitNothing ? 0.14 : 0.36));
 
     // ---------- Restrained aerial perspective (keeps basalt island dark & sculptural) ----------
     float fogAmt = 1.0 - exp(-distHit * 0.0085);
-    vec3 fogCol = mix(getSky(vec3(rd.x, max(rd.y, 0.01), rd.z), t), vec3(0.16, 0.20, 0.235), 0.35);
+    vec3 fogSky = skyCol;
+    if (!hitNothing || rd.y < 0.01) fogSky = getSky(vec3(rd.x, max(rd.y, 0.01), rd.z), t);
+    vec3 fogCol = mix(fogSky, vec3(0.16, 0.20, 0.235), 0.35);
     col = mix(col, fogCol, clamp(fogAmt, 0.0, 0.95));
 
     // Smooth far horizon merge into mist
@@ -631,7 +693,7 @@
   function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
     const shader = gl.createShader(type);
     if (!shader) return null;
-    gl.shaderSource(shader, src);
+    gl.shaderSource(shader, `${GLSL_VERSION}\n${src}`);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
       console.error('OceanCinema shader compile error:', gl.getShaderInfoLog(shader));
@@ -639,6 +701,58 @@
       return null;
     }
     return shader;
+  }
+
+  function buildProgram(gl: WebGL2RenderingContext, fragSrc: string): WebGLProgram | null {
+    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+    const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+    const program = gl.createProgram();
+    if (!vs || !fs || !program) return null;
+
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('OceanCinema program link error:', gl.getProgramInfoLog(program));
+      gl.deleteProgram(program);
+      return null;
+    }
+    return program;
+  }
+
+  // Renders the static island heightfield once into a float texture so the
+  // per-frame march, shadows and depth lookups cost a few texel fetches
+  function bakeTerrain(gl: WebGL2RenderingContext): WebGLTexture | null {
+    if (!gl.getExtension('EXT_color_buffer_float')) return null;
+    const program = buildProgram(gl, BAKE_FRAG_SRC);
+    if (!program) return null;
+
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, TERRAIN_TEX.width, TERRAIN_TEX.height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    if (complete) {
+      gl.viewport(0, 0, TERRAIN_TEX.width, TERRAIN_TEX.height);
+      gl.useProgram(program);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(framebuffer);
+    gl.deleteProgram(program);
+    if (complete) return texture;
+
+    gl.deleteTexture(texture);
+    return null;
   }
 
   function initOceanCinema() {
@@ -662,28 +776,23 @@
     const canvasEl = canvas;
     const glCtx = gl;
 
-    const vs = compileShader(glCtx, glCtx.VERTEX_SHADER, VERT_SRC);
-    const fs = compileShader(glCtx, glCtx.FRAGMENT_SHADER, FRAG_SRC);
-    if (!vs || !fs) return;
-
-    const program = glCtx.createProgram();
-    if (!program) return;
-    glCtx.attachShader(program, vs);
-    glCtx.attachShader(program, fs);
-    glCtx.linkProgram(program);
-    if (!glCtx.getProgramParameter(program, glCtx.LINK_STATUS)) {
-      console.error('OceanCinema program link error:', glCtx.getProgramInfoLog(program));
-      return;
-    }
-
-    glCtx.useProgram(program);
-    const uRes = glCtx.getUniformLocation(program, 'u_res');
-    const uTime = glCtx.getUniformLocation(program, 'u_time');
-    const uMouse = glCtx.getUniformLocation(program, 'u_mouse');
-
     // WebGL2 requires a VAO bound when drawing with gl_VertexID
     const vao = glCtx.createVertexArray();
     glCtx.bindVertexArray(vao);
+
+    // Falls back to the fully procedural terrain when float targets are missing
+    const terrainTex = bakeTerrain(glCtx);
+    const program = buildProgram(
+      glCtx,
+      `#define BAKED_TERRAIN ${terrainTex ? 1 : 0}\n${FRAG_SRC}`
+    );
+    if (!program) return;
+
+    glCtx.useProgram(program);
+    glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_terrain'), 0);
+    const uRes = glCtx.getUniformLocation(program, 'u_res');
+    const uTime = glCtx.getUniformLocation(program, 'u_time');
+    const uMouse = glCtx.getUniformLocation(program, 'u_mouse');
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -697,10 +806,9 @@
     const mouseTarget = { x: 0.5, y: 0.5 };
     const mouseSmooth = { x: 0.5, y: 0.5 };
 
-    // FPS monitor to gracefully drop DPR scale to 1.0 if frame times struggle
+    // FPS monitor to gracefully drop DPR scale to 1.0, then below, if frame times struggle
     let frameTimes = 0;
     let frameCount = 0;
-    let scaledDown = false;
     const startTime = performance.now() - 4800; // start mid-swell for instant drama
     let lastNow = performance.now();
 
@@ -732,14 +840,14 @@
       if (!visible || !tabVisible) return;
 
       const frameMs = now - lastNow;
-      if (!scaledDown && renderScale > 1.0 && frameMs > 0 && frameMs < 250) {
+      const lowerScale = SCALE_FALLBACKS.find((scale) => scale < renderScale);
+      if (lowerScale !== undefined && frameMs > 0 && frameMs < 250) {
         frameTimes += frameMs;
         frameCount += 1;
         if (frameCount >= 30) {
           const avgFps = 1000 / (frameTimes / frameCount);
           if (avgFps < 40) {
-            renderScale = 1.0;
-            scaledDown = true;
+            renderScale = lowerScale;
             resize();
           }
           frameTimes = 0;
@@ -810,8 +918,7 @@
         observer.disconnect();
         glCtx.deleteVertexArray(vao);
         glCtx.deleteProgram(program);
-        glCtx.deleteShader(vs);
-        glCtx.deleteShader(fs);
+        glCtx.deleteTexture(terrainTex);
       },
       { once: true }
     );
