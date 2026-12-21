@@ -250,7 +250,13 @@
 
   const mat2 SEA_MAT = mat2(1.62, 1.18, -1.18, 1.62);
 
-  float oceanMap(vec2 p, float t, int iters, out float shoreFactor) {
+  // Octave n has wavelength SEA_BASE_WAVELENGTH / SEA_OCTAVE_GAIN^n
+  // (2π / 0.145, and 1.88 freq × 2.0 SEA_MAT scale per octave)
+  const float SEA_BASE_WAVELENGTH = 43.3;
+  const float SEA_OCTAVE_GAIN = 3.77;
+
+  // Fractional octave count: the last octave fades in, so LOD never pops
+  float oceanMap(vec2 p, float t, float octaves, out float shoreFactor) {
     // Cheap smooth shoreline depth estimate for shoaling & refraction
     float env = islandEnvelope(p);
     float rockRough = -3.8 + env * 6.0;
@@ -273,11 +279,12 @@
     float d;
     float speed = 0.88;
 
-    for (int i = 0; i < 9; i++) {
-      if (i >= iters) break;
+    for (int i = 0; i < 8; i++) {
+      float weight = clamp(octaves - float(i), 0.0, 1.0);
+      if (weight <= 0.0) break;
       d = seaOctave((uv + t * speed * vec2(0.45, 0.88)) * freq, choppy);
       d += seaOctave((uv - t * speed * vec2(0.62, 0.35)) * freq, choppy);
-      h += d * amp;
+      h += d * amp * weight;
       uv *= SEA_MAT;
       freq *= 1.88;
       amp *= 0.235;
@@ -295,15 +302,23 @@
 
   float oceanHeightFast(vec2 p, float t) {
     float sf;
-    return oceanMap(p, t, 3, sf);
+    return oceanMap(p, t, 3.0, sf);
   }
 
-  vec3 oceanNormal(vec2 p, float t, float dist, out float shoreFactor, out float waveH) {
+  // footprint: width of one pixel on the sea surface. Octaves shorter than two
+  // filter widths only add sub-pixel speckle, so they are skipped
+  vec3 oceanNormal(vec2 p, float t, float dist, float footprint, out float shoreFactor, out float waveH) {
     float eps = 0.02 + dist * dist * 0.00038;
-    float hC = oceanMap(p, t, 8, shoreFactor);
+    float filterWidth = max(eps, footprint);
+    float octaves = clamp(
+      log2(SEA_BASE_WAVELENGTH / (2.0 * filterWidth)) / log2(SEA_OCTAVE_GAIN) + 1.0,
+      3.0,
+      8.0
+    );
+    float hC = oceanMap(p, t, octaves, shoreFactor);
     float dummy;
-    float hX = oceanMap(p + vec2(eps, 0.0), t, 8, dummy);
-    float hZ = oceanMap(p + vec2(0.0, eps), t, 8, dummy);
+    float hX = oceanMap(p + vec2(eps, 0.0), t, octaves, dummy);
+    float hZ = oceanMap(p + vec2(0.0, eps), t, octaves, dummy);
     waveH = hC;
     return normalize(vec3(hC - hX, eps, hC - hZ));
   }
@@ -350,18 +365,35 @@
     return col;
   }
 
+  // Entry and exit distance of a ray through an axis-aligned box
+  vec2 boxRange(vec3 ro, vec3 rd, vec3 boxMin, vec3 boxMax) {
+    vec3 safeRd = mix(rd, vec3(1e-5), lessThan(abs(rd), vec3(1e-5)));
+    vec3 tA = (boxMin - ro) / safeRd;
+    vec3 tB = (boxMax - ro) / safeRd;
+    vec3 tNear = min(tA, tB);
+    vec3 tFar = max(tA, tB);
+    return vec2(max(max(tNear.x, tNear.y), tNear.z), min(min(tFar.x, tFar.y), tFar.z));
+  }
+
+  // The smoother shadow heightfield (no micro detail) can poke slightly past ROCK_MAX
+  const vec3 SHADOW_PAD = vec3(0.5, 0.45, 0.5);
+
   // ---------- Shadow check against island for realistic water & cliff occlusion ----------
+  // Only the rock can occlude, so march just the stretch of ray inside its
+  // box: rays that miss it cost nothing, and the rest get finer steps
   float islandShadow(vec3 ro, vec3 rd) {
+    vec2 range = boxRange(ro, rd, ROCK_MIN - SHADOW_PAD, ROCK_MAX + SHADOW_PAD);
+    if (range.y < max(range.x, 0.35)) return 1.0;
+
     float res = 1.0;
-    float t = 0.35;
-    for (int i = 0; i < 16; i++) {
+    float t = max(0.35, range.x);
+    for (int i = 0; i < 24; i++) {
+      if (t > range.y) break;
       vec3 p = ro + rd * t;
-      if (p.y > 9.5) break;
-      float h = terrainSample(p.xz, 0);
-      float diff = p.y - h;
-      if (diff < 0.01) return 0.18;
+      float diff = p.y - terrainSample(p.xz, 0);
       res = min(res, clamp(4.5 * diff / t, 0.18, 1.0));
-      t += clamp(diff * 0.75, 0.32, 2.2);
+      if (res <= 0.18) break;
+      t += clamp(diff * 0.6, 0.12, 1.1);
     }
     return res;
   }
@@ -370,16 +402,11 @@
   float marchTerrain(vec3 ro, vec3 rd, float maxT) {
     // Exact ray-box clip to the visible rock: a ray that sinks below the
     // lowest wave trough has already crossed the sea surface
-    vec3 safeRd = mix(rd, vec3(1e-5), lessThan(abs(rd), vec3(1e-5)));
-    vec3 tA = (ROCK_MIN - ro) / safeRd;
-    vec3 tB = (ROCK_MAX - ro) / safeRd;
-    vec3 tNear = min(tA, tB);
-    vec3 tFar = max(tA, tB);
-    float tExit = min(min(tFar.x, tFar.y), tFar.z);
+    vec2 range = boxRange(ro, rd, ROCK_MIN, ROCK_MAX);
 
-    float t = max(5.0, max(max(tNear.x, tNear.y), tNear.z));
+    float t = max(5.0, range.x);
     float prevT = t;
-    float endT = min(min(maxT, 44.0), tExit + 0.45);
+    float endT = min(min(maxT, 44.0), range.y + 0.45);
     for (int i = 0; i < 88; i++) {
       if (t > endT) break;
       vec3 p = ro + rd * t;
@@ -424,17 +451,26 @@
       vec3 p = ro + rd * t;
       float h = oceanHeightFast(p.xz, u_time);
       float diff = p.y - h;
-      if (diff < 0.01) {
-        // Binary refinement for crisp wave crests
+      if (diff <= 0.0) {
+        // Bracketed sign-change bisection, then one secant step so the hit
+        // lands on the surface instead of snapping to the far sample
         float lo = prevT;
         float hi = t;
+        float diffLo = prevDiff;
+        float diffHi = diff;
         for (int j = 0; j < 6; j++) {
           float mid = 0.5 * (lo + hi);
           vec3 mp = ro + rd * mid;
-          if (mp.y < oceanHeightFast(mp.xz, u_time)) hi = mid;
-          else lo = mid;
+          float midDiff = mp.y - oceanHeightFast(mp.xz, u_time);
+          if (midDiff <= 0.0) {
+            hi = mid;
+            diffHi = midDiff;
+          } else {
+            lo = mid;
+            diffLo = midDiff;
+          }
         }
-        return hi;
+        return mix(lo, hi, clamp(diffLo / max(diffLo - diffHi, 1e-5), 0.0, 1.0));
       }
       prevT = t;
       prevDiff = diff;
@@ -461,6 +497,8 @@
   void main() {
     vec2 frag = gl_FragCoord.xy;
     vec2 uv = (frag - 0.5 * u_res) / min(u_res.x, u_res.y);
+    // Angle one pixel subtends (focal length 1.62 below)
+    float pixelAngle = 1.0 / (1.62 * min(u_res.x, u_res.y));
 
     float t = u_time;
     vec3 sun = normalize(SUN_DIR);
@@ -495,7 +533,7 @@
 
     // Intersect both ocean and island
     float tLand = marchTerrain(ro, rd, 48.0);
-    float maxOceanT = (tLand > 0.0) ? min(tLand + 0.5, FAR_DIST) : FAR_DIST;
+    float maxOceanT = (tLand > 0.0) ? min(tLand + 1.5, FAR_DIST) : FAR_DIST;
     float tSea = marchOcean(ro, rd, maxOceanT);
 
     bool hitLand = (tLand > 0.0) && (tSea < 0.0 || tLand < tSea);
@@ -508,6 +546,7 @@
     vec3 skyCol = vec3(0.0);
     if (hitNothing || (hitSea && tSea > 58.0)) skyCol = getSky(rd, t);
     vec3 col = skyCol;
+    float landSubmerged = 0.0;
 
     if (hitLand) {
       distHit = tLand;
@@ -569,12 +608,20 @@
       float rockFoam = splashLine * smoothstep(0.44, 0.78, splashNoise + 0.2 * smoothstep(-0.08, 0.22, waveHere));
       vec3 foamCol = vec3(0.78, 0.82, 0.86) * (0.52 + 0.48 * hemi + 0.28 * diff);
       col = mix(col, foamCol, clamp(rockFoam * 0.95, 0.0, 1.0));
-    } else if (hitSea) {
-      distHit = tSea;
+
+      // Reef and rock bases sit almost level with the swell, so land and sea
+      // hits flicker row by row there; fade into the sea surface just behind
+      if (tSea > 0.0) landSubmerged = 1.0 - smoothstep(0.0, 0.3, p.y - waveHere);
+    }
+
+    if (hitSea || landSubmerged > 0.0) {
+      vec3 landCol = col;
+      if (hitSea) distHit = tSea;
       vec3 p = ro + rd * tSea;
       float shoreFactor;
       float waveH;
-      vec3 n = oceanNormal(p.xz, t, tSea, shoreFactor, waveH);
+      float footprint = tSea * pixelAngle / max(-rd.y, 0.12);
+      vec3 n = oceanNormal(p.xz, t, tSea, footprint, shoreFactor, waveH);
 
       // Preserve crisp wave ripples farther out
       float distFade = exp(-tSea * 0.0085);
@@ -645,6 +692,7 @@
       float foamLight = 0.52 + 0.48 * (0.5 + 0.5 * n.y) + 0.28 * sh * max(dot(n, sun), 0.0);
       vec3 foamCol = vec3(0.76, 0.81, 0.85) * foamLight;
       col = mix(col, foamCol, foam * 0.9 * (0.4 + 0.6 * distFade));
+      if (hitLand) col = mix(landCol, col, landSubmerged);
     }
 
     // ---------- Delicate low sea spray mist around rock impact points ----------
