@@ -87,7 +87,7 @@
   `;
 
   const GLSL_VERSION = '#version 300 es';
-  const TERRAIN_TEX = { width: 1680, height: 1080 } as const;
+  const TERRAIN_TEX = { width: 1120, height: 720 } as const;
   const NOISE_TEX = { width: 256, height: 256 } as const;
   const FBM_TEX = { width: 2048, height: 2048 } as const;
   // Noise-space width covered by FBM_TEX before it mirrors
@@ -1197,7 +1197,7 @@
     const startTime = performance.now() - 4800; // start mid-swell for instant drama
     let lastNow = performance.now();
 
-    function resize() {
+    function resize(): boolean {
       const rect = wrapEl.getBoundingClientRect();
       maxScale = maxScaleFor({
         cssWidth: rect.width,
@@ -1208,13 +1208,14 @@
       const nextWidth = Math.max(1, Math.floor(rect.width * renderScale));
       const nextHeight = Math.max(1, Math.floor(rect.height * renderScale));
       // Mobile address bars fire resize mid-scroll without changing the hero
-      if (nextWidth === width && nextHeight === height) return;
+      if (nextWidth === width && nextHeight === height) return false;
 
       width = nextWidth;
       height = nextHeight;
       canvasEl.width = width;
       canvasEl.height = height;
       resetSampling();
+      return true;
     }
 
     function drawFrame(now: number) {
@@ -1282,7 +1283,8 @@
     };
 
     const onResize = () => {
-      resize();
+      const resized = resize();
+      if (!resized) return;
       if (reducedMotion || !visible || !tabVisible) {
         drawFrame(performance.now());
       }

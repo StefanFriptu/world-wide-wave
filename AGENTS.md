@@ -117,7 +117,7 @@ Engineering, design, and workflow guidelines for AI agents working on
 
 ### WebGL2 / GLSL Standards
 - **Performance guardrails**: Cap `devicePixelRatio` at `1.5` with automatic
-  fallback to `1.0` if rolling FPS drops below `40`. Pause the loop when
+  fallback down to `0.75` if rolling FPS drops below `50`. Pause the loop when
   off-screen or `document.hidden`.
 - **Resilience & motion**: Render a single static frame when
   `prefers-reduced-motion: reduce` is active. Keep the CSS radial-gradient
