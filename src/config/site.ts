@@ -50,8 +50,17 @@ const experience: ReadonlyArray<ExperienceEntry> = [
 export const siteConfig = {
   name: 'Tortuga Bytes',
   legalName: 'Tortuga Bytes B.V.',
-  // Placeholder slogan (TBD) — swap this line anytime.
+  url: 'https://tortugabytes.dev',
+  title: 'Tortuga Bytes · Backend & AI Software Engineering',
   slogan: 'Systems engineered for open water.',
+  description:
+    'Tortuga Bytes is an independent software engineering practice building resilient backend services, high-throughput APIs and AI-native software.',
+  ogImage: {
+    path: '/og.jpg',
+    width: 1200,
+    height: 630,
+    alt: 'A rocky island and sea stack at dusk, with surf breaking below a pale horizon.',
+  },
   about: [
     'Tortuga Bytes is an independent software engineering practice shaped by an early fascination with how systems work beneath the surface.',
     'Today it builds calm, resilient backend services, high-throughput APIs, and AI-native software designed to hold steady under load.',
