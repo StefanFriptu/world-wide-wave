@@ -915,40 +915,65 @@
   }
   `;
 
-  function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+  interface PendingProgram {
+    readonly program: WebGLProgram;
+    readonly shaders: ReadonlyArray<WebGLShader>;
+  }
+
+  function startShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
     const shader = gl.createShader(type);
     if (!shader) return null;
     gl.shaderSource(shader, `${GLSL_VERSION}\n${src}`);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      console.error('OceanCinema shader compile error:', gl.getShaderInfoLog(shader));
-      gl.deleteShader(shader);
-      return null;
-    }
     return shader;
   }
 
-  function buildProgram(
+  // Queues compile and link without asking for the result, which would block
+  // the page until the driver is done
+  function startProgram(
     gl: WebGL2RenderingContext,
     fragSrc: string,
     vertSrc: string = VERT_SRC
-  ): WebGLProgram | null {
-    const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
-    const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-    const program = gl.createProgram();
-    if (!vs || !fs || !program) return null;
+  ): PendingProgram | null {
+    const vs = startShader(gl, gl.VERTEX_SHADER, vertSrc);
+    const fs = startShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+    if (!vs || !fs) return null;
 
+    const program = gl.createProgram();
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
     gl.linkProgram(program);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.error('OceanCinema program link error:', gl.getProgramInfoLog(program));
-      gl.deleteProgram(program);
-      return null;
+    return { program, shaders: [vs, fs] };
+  }
+
+  async function programsReady(
+    gl: WebGL2RenderingContext,
+    pending: ReadonlyArray<PendingProgram>
+  ): Promise<void> {
+    const parallel = gl.getExtension('KHR_parallel_shader_compile');
+    if (!parallel) return;
+
+    const isPending = ({ program }: PendingProgram) =>
+      !gl.isContextLost() && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR);
+    while (pending.some(isPending)) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
     }
-    return program;
+  }
+
+  function finishProgram(
+    gl: WebGL2RenderingContext,
+    { program, shaders }: PendingProgram
+  ): WebGLProgram | null {
+    const linked = gl.getProgramParameter(program, gl.LINK_STATUS);
+    if (!linked) {
+      const shaderLogs = shaders.map((shader) => gl.getShaderInfoLog(shader));
+      console.error('OceanCinema program error:', gl.getProgramInfoLog(program), ...shaderLogs);
+    }
+    shaders.forEach((shader) => gl.deleteShader(shader));
+    if (linked) return program;
+
+    gl.deleteProgram(program);
+    return null;
   }
 
   interface TextureSpec {
@@ -980,10 +1005,8 @@
 
   // Renders a static field once into a texture, so per-frame passes only
   // pay for a texture fetch
-  function bakeTexture(spec: TextureSpec & { readonly fragSrc: string }): WebGLTexture | null {
-    const { gl, width, height, fragSrc } = spec;
-    const program = buildProgram(gl, fragSrc);
-    if (!program) return null;
+  function bakeTexture(spec: TextureSpec & { readonly program: WebGLProgram }): WebGLTexture | null {
+    const { gl, width, height, program } = spec;
 
     const texture = createTexture(spec);
     const framebuffer = gl.createFramebuffer();
@@ -1042,7 +1065,7 @@
     };
   }
 
-  function initOceanCinema() {
+  async function initOceanCinema() {
     const wrap = document.getElementById('ocean-cinema-wrap');
     const canvas = document.getElementById('ocean-gl-canvas');
     if (!wrap || !(canvas instanceof HTMLCanvasElement)) return;
@@ -1071,9 +1094,25 @@
     // Either extension makes half-float textures renderable
     glCtx.getExtension('EXT_color_buffer_float');
     glCtx.getExtension('EXT_color_buffer_half_float');
+
+    const pending = [
+      startProgram(glCtx, TERRAIN_BAKE_SRC),
+      startProgram(glCtx, NOISE_BAKE_SRC),
+      startProgram(glCtx, FBM_BAKE_SRC),
+      startProgram(glCtx, SEA_FRAG_SRC, CAMERA_VERT_SRC),
+      startProgram(glCtx, FRAG_SRC, CAMERA_VERT_SRC),
+    ].filter((entry) => entry !== null);
+    await programsReady(glCtx, pending);
+    if (!canvasEl.isConnected) return;
+
+    const [terrainBake, noiseBake, fbmBake, seaProgram, program] = pending.map((entry) =>
+      finishProgram(glCtx, entry)
+    );
+    if (!terrainBake || !noiseBake || !fbmBake || !seaProgram || !program) return;
+
     const terrainTex = bakeTexture({
       gl: glCtx,
-      fragSrc: TERRAIN_BAKE_SRC,
+      program: terrainBake,
       ...TERRAIN_TEX,
       format: glCtx.RGBA16F,
       filter: glCtx.LINEAR,
@@ -1081,7 +1120,7 @@
     });
     const noiseTex = bakeTexture({
       gl: glCtx,
-      fragSrc: NOISE_BAKE_SRC,
+      program: noiseBake,
       ...NOISE_TEX,
       format: glCtx.RGBA8,
       filter: glCtx.NEAREST,
@@ -1089,16 +1128,14 @@
     });
     const fbmTex = bakeTexture({
       gl: glCtx,
-      fragSrc: FBM_BAKE_SRC,
+      program: fbmBake,
       ...FBM_TEX,
       format: glCtx.RGB10_A2,
       filter: glCtx.LINEAR,
       wrap: glCtx.MIRRORED_REPEAT,
       mipmapped: true,
     });
-    const seaProgram = buildProgram(glCtx, SEA_FRAG_SRC, CAMERA_VERT_SRC);
-    const program = buildProgram(glCtx, FRAG_SRC, CAMERA_VERT_SRC);
-    if (!terrainTex || !noiseTex || !fbmTex || !seaProgram || !program) return;
+    if (!terrainTex || !noiseTex || !fbmTex) return;
 
     const seaTex = createTexture({
       gl: glCtx,
