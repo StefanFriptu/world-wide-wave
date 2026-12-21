@@ -35,6 +35,9 @@
   const GLSL_VERSION = '#version 300 es';
   const TERRAIN_TEX = { width: 1680, height: 1080 } as const;
   const NOISE_TEX = { width: 256, height: 256 } as const;
+  const FBM_TEX = { width: 2048, height: 2048 } as const;
+  // Noise-space width covered by FBM_TEX before it mirrors
+  const FBM_SPAN = 32;
 
   const HASH_GLSL = `
   // ---------- Fast deterministic hashing & value noise ----------
@@ -223,6 +226,20 @@
   }
   `;
 
+  // R = fbmFine, G = fbm
+  const FBM_BAKE_SRC = `
+  precision highp float;
+  ${HASH_GLSL}
+  ${PROCEDURAL_NOISE_GLSL}
+  ${FBM_GLSL}
+  out vec4 fragColor;
+
+  void main() {
+    vec2 p = (gl_FragCoord.xy / ${FBM_TEX.width}.0 - 0.5) * ${FBM_SPAN}.0;
+    fragColor = vec4(fbmFine(p), fbm(p), 0.0, 1.0);
+  }
+  `;
+
   const FRAG_SRC = `
   precision highp float;
 
@@ -245,9 +262,22 @@
   const vec3 SUN_DIR = vec3(0.32, 0.145, 0.936);
   ${HASH_GLSL}
   ${BAKED_NOISE_GLSL}
-  ${FBM_GLSL}
   ${TERRAIN_BOUNDS_GLSL}
   uniform highp sampler2D u_terrain;
+  uniform highp sampler2D u_fbm;
+
+  // footprint: width of one pixel in the pattern's own space
+  float fbmLod(float footprint) {
+    return log2(max(footprint, 1e-5) * ${FBM_TEX.width / FBM_SPAN}.0);
+  }
+
+  float fbmFine(vec2 p, float lod) {
+    return textureLod(u_fbm, p / ${FBM_SPAN}.0 + 0.5, lod).r;
+  }
+
+  float fbm(vec2 p, float lod) {
+    return textureLod(u_fbm, p / ${FBM_SPAN}.0 + 0.5, lod).g;
+  }
 
   vec4 terrainTexel(vec2 p) {
     return texture(u_terrain, (p - TERRAIN_MIN) / (TERRAIN_MAX - TERRAIN_MIN));
@@ -388,11 +418,11 @@
     col += vec3(0.95, 0.84, 0.70) * pow(sunAmt, 84.0) * 0.48;
 
     // Layered marine storm clouds moving slowly
-    if (rd.y > 0.006) {
+    if (rd.y > 0.012) {
       vec2 cloudUv = rd.xz / (rd.y + 0.14);
       float drift = t * 0.011;
-      float c1 = fbmFine(cloudUv * 0.72 + vec2(drift, -drift * 0.3));
-      float c2 = fbm(cloudUv * 1.65 - vec2(drift * 0.65, drift * 0.22));
+      float c1 = fbmFine(cloudUv * 0.72 + vec2(drift, -drift * 0.3), 0.0);
+      float c2 = fbm(cloudUv * 1.65 - vec2(drift * 0.65, drift * 0.22), 0.0);
       float cloud = smoothstep(0.28, 0.76, c1 * 0.7 + c2 * 0.36);
 
       vec3 cloudDark = vec3(0.018, 0.028, 0.042);
@@ -601,8 +631,9 @@
       vec3 v = -rd;
 
       // Multi-scale rock variation & cavity AO
-      float macroRock = fbm(p.xz * 0.38 + p.y * 0.25);
-      float fineRock = fbmFine(p.xz * 2.1 + vec2(p.y * 1.4));
+      float footprint = tLand * pixelAngle;
+      float macroRock = fbm(p.xz * 0.38 + p.y * 0.25, fbmLod(footprint * 0.38));
+      float fineRock = fbmFine(p.xz * 2.1 + vec2(p.y * 1.4), fbmLod(footprint * 2.1));
       float strata = 0.5 + 0.5 * sin(p.y * 4.4 + macroRock * 5.8);
 
       // Wet shoreline zone driven by live wave surge
@@ -616,7 +647,7 @@
       // Muted wind-swept North Atlantic coastal turf/moss on upper gentler ledges ("semi-rocky")
       float grassMask = smoothstep(1.4, 2.75, p.y)
                       * smoothstep(0.50, 0.78, n.y)
-                      * smoothstep(0.24, 0.66, fbm(p.xz * 0.48 + 7.1));
+                      * smoothstep(0.24, 0.66, fbm(p.xz * 0.48 + 7.1, fbmLod(footprint * 0.48)));
       vec3 turf = mix(vec3(0.016, 0.028, 0.018), vec3(0.044, 0.058, 0.032), fineRock);
       vec3 albedo = mix(basalt, turf, grassMask);
 
@@ -648,7 +679,7 @@
       col += vec3(0.88, 0.86, 0.82) * wetSpec * mix(0.06, 0.65, surgeZone);
 
       // Crisp, patchy whitewater foam hugging tightly at the rock waterline
-      float splashNoise = fbmFine(p.xz * 3.4 - vec2(t * 0.26, t * 0.16) + p.y * 1.4);
+      float splashNoise = fbmFine(p.xz * 3.4 - vec2(t * 0.26, t * 0.16) + p.y * 1.4, fbmLod(footprint * 3.4));
       float splashCrest = max(0.0, waveHere) + 0.08;
       float splashLine = smoothstep(0.18, -0.05, p.y - splashCrest - (splashNoise - 0.5) * 0.36);
       float rockFoam = splashLine * smoothstep(0.44, 0.78, splashNoise + 0.2 * smoothstep(-0.08, 0.22, waveHere));
@@ -717,8 +748,9 @@
       float surfZone = 1.0 - smoothstep(0.1, 2.8, clearance);
 
       vec2 fUv = p.xz * 1.15 - vec2(-0.26, 0.78) * t * 0.36;
-      float fMacro = fbmFine(fUv * 0.9);
-      float fCell = fbmFine(fUv * 3.1 + vec2(fMacro * 1.8));
+      float foamFootprint = tSea * pixelAngle * 1.15;
+      float fMacro = fbmFine(fUv * 0.9, fbmLod(foamFootprint * 0.9));
+      float fCell = fbmFine(fUv * 3.1 + vec2(fMacro * 1.8), fbmLod(foamFootprint * 3.1));
       float lace = smoothstep(0.46, 0.76, fCell) * (0.3 + 0.7 * smoothstep(0.32, 0.72, fMacro));
 
       float surgePulse = 0.5 + 0.5 * sin(t * 1.4 + p.x * 0.42 - p.z * 0.48 + fMacro * 2.4);
@@ -744,7 +776,7 @@
     // ---------- Delicate low sea spray mist around rock impact points ----------
     float mistZoneDist = length(ro + rd * min(distHit, 22.0) - vec3(4.0, 0.65, 18.2));
     float sprayMist = exp(-mistZoneDist * mistZoneDist * 0.011) * smoothstep(2.6, 0.0, abs(rd.y * distHit + ro.y - 0.55));
-    float sprayNoise = fbm(vec2(rd.x * 8.0 + t * 0.05, rd.y * 14.0 - t * 0.02));
+    float sprayNoise = fbm(vec2(rd.x * 8.0 + t * 0.05, rd.y * 14.0 - t * 0.02), 0.0);
     col = mix(col, vec3(0.34, 0.39, 0.43), sprayMist * (0.16 + 0.26 * sprayNoise) * (hitNothing ? 0.14 : 0.36));
 
     // ---------- Restrained aerial perspective (keeps basalt island dark & sculptural) ----------
@@ -823,13 +855,20 @@
     readonly format: number;
     readonly filter: number;
     readonly wrap: number;
+    readonly mipmapped?: boolean;
   }
 
-  function createTexture({ gl, width, height, format, filter, wrap }: TextureSpec): WebGLTexture {
+  function createTexture(spec: TextureSpec): WebGLTexture {
+    const { gl, width, height, format, filter, wrap, mipmapped = false } = spec;
+    const levels = mipmapped ? Math.floor(Math.log2(Math.max(width, height))) + 1 : 1;
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texStorage2D(gl.TEXTURE_2D, levels, format, width, height);
+    gl.texParameteri(
+      gl.TEXTURE_2D,
+      gl.TEXTURE_MIN_FILTER,
+      mipmapped ? gl.LINEAR_MIPMAP_LINEAR : filter
+    );
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
@@ -856,7 +895,10 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.deleteFramebuffer(framebuffer);
     gl.deleteProgram(program);
-    if (complete) return texture;
+    if (complete) {
+      if (spec.mipmapped) gl.generateMipmap(gl.TEXTURE_2D);
+      return texture;
+    }
 
     gl.deleteTexture(texture);
     return null;
@@ -907,10 +949,19 @@
       filter: glCtx.NEAREST,
       wrap: glCtx.REPEAT,
     });
+    const fbmTex = bakeTexture({
+      gl: glCtx,
+      fragSrc: FBM_BAKE_SRC,
+      ...FBM_TEX,
+      format: glCtx.RGB10_A2,
+      filter: glCtx.LINEAR,
+      wrap: glCtx.MIRRORED_REPEAT,
+      mipmapped: true,
+    });
     const program = buildProgram(glCtx, FRAG_SRC);
-    if (!terrainTex || !noiseTex || !program) return;
+    if (!terrainTex || !noiseTex || !fbmTex || !program) return;
 
-    [terrainTex, noiseTex].forEach((texture, unit) => {
+    [terrainTex, noiseTex, fbmTex].forEach((texture, unit) => {
       glCtx.activeTexture(glCtx.TEXTURE0 + unit);
       glCtx.bindTexture(glCtx.TEXTURE_2D, texture);
     });
@@ -918,6 +969,7 @@
     glCtx.useProgram(program);
     glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_terrain'), 0);
     glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_noise'), 1);
+    glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_fbm'), 2);
     const uRes = glCtx.getUniformLocation(program, 'u_res');
     const uTime = glCtx.getUniformLocation(program, 'u_time');
     const uMouse = glCtx.getUniformLocation(program, 'u_mouse');
@@ -1068,6 +1120,7 @@
         glCtx.deleteProgram(program);
         glCtx.deleteTexture(terrainTex);
         glCtx.deleteTexture(noiseTex);
+        glCtx.deleteTexture(fbmTex);
       },
       { once: true }
     );
