@@ -33,21 +33,20 @@
   `;
 
   const GLSL_VERSION = '#version 300 es';
-  const TERRAIN_TEX = { width: 1120, height: 720 } as const;
+  const TERRAIN_TEX = { width: 1680, height: 1080 } as const;
+  const NOISE_TEX = { width: 256, height: 256 } as const;
 
-  // Noise + static island heightfield, shared by the one-off bake pass and the scene
-  const TERRAIN_GLSL = `
-  const vec2 TERRAIN_MIN = vec2(-14.0, 9.0);
-  const vec2 TERRAIN_MAX = vec2(28.0, 36.0);
-  const vec2 TERRAIN_TEX_RES = vec2(${TERRAIN_TEX.width}.0, ${TERRAIN_TEX.height}.0);
-
+  const HASH_GLSL = `
   // ---------- Fast deterministic hashing & value noise ----------
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
   }
+  `;
 
+  // Exact noise for the one-off bake passes
+  const PROCEDURAL_NOISE_GLSL = `
   float noise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
@@ -58,7 +57,23 @@
     float d = hash12(i + vec2(1.0, 1.0));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
   }
+  `;
 
+  // Same noise for per-frame passes: one fetch returns all four cell corners
+  const BAKED_NOISE_GLSL = `
+  uniform highp sampler2D u_noise;
+
+  float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec4 corners = texelFetch(u_noise, ivec2(i) & ${NOISE_TEX.width - 1}, 0);
+    vec2 row = mix(corners.xz, corners.yw, u.x);
+    return mix(row.x, row.y, u.y);
+  }
+  `;
+
+  const FBM_GLSL = `
   const mat2 ROT = mat2(0.80, -0.60, 0.60, 0.80);
 
   float fbm(vec2 p) {
@@ -83,6 +98,19 @@
     return v;
   }
 
+  `;
+
+  const TERRAIN_BOUNDS_GLSL = `
+  const vec2 TERRAIN_MIN = vec2(-14.0, 9.0);
+  const vec2 TERRAIN_MAX = vec2(28.0, 36.0);
+
+  // Fast conservative bounding box around island & sea stack (no hard step discontinuity inside terrainHeight)
+  bool inIslandBounds(vec2 p) {
+    return p.x > TERRAIN_MIN.x && p.x < TERRAIN_MAX.x && p.y > TERRAIN_MIN.y && p.y < TERRAIN_MAX.y;
+  }
+  `;
+
+  const TERRAIN_GLSL = `
   float ridgedFbm(vec2 p) {
     float sum = 0.0;
     float amp = 0.52;
@@ -100,12 +128,6 @@
   }
 
   // ---------- Semi-rocky island & offshore sea stack heightfield ----------
-  // Fast coarse envelope to skip empty ocean when marching terrain
-  // Fast conservative bounding box around island & sea stack (no hard step discontinuity inside terrainHeight)
-  bool inIslandBounds(vec2 p) {
-    return p.x > TERRAIN_MIN.x && p.x < TERRAIN_MAX.x && p.y > TERRAIN_MIN.y && p.y < TERRAIN_MAX.y;
-  }
-
   float terrainHeight(vec2 p, int detail) {
     if (!inIslandBounds(p)) return -4.5;
 
@@ -158,15 +180,46 @@
   }
   `;
 
-  // R = marched/shaded height (detail 1), G = smoother shadow/depth height (detail 0)
-  const BAKE_FRAG_SRC = `
+  // R = marched height (detail 1), G = smoother shadow/depth height (detail 0),
+  // BA = slope of the detail 1 height, for normals
+  const TERRAIN_BAKE_SRC = `
   precision highp float;
+  ${HASH_GLSL}
+  ${PROCEDURAL_NOISE_GLSL}
+  ${FBM_GLSL}
+  ${TERRAIN_BOUNDS_GLSL}
   ${TERRAIN_GLSL}
   out vec4 fragColor;
 
   void main() {
-    vec2 p = mix(TERRAIN_MIN, TERRAIN_MAX, gl_FragCoord.xy / TERRAIN_TEX_RES);
-    fragColor = vec4(terrainHeight(p, 1), terrainHeight(p, 0), 0.0, 1.0);
+    vec2 res = vec2(${TERRAIN_TEX.width}.0, ${TERRAIN_TEX.height}.0);
+    vec2 p = mix(TERRAIN_MIN, TERRAIN_MAX, gl_FragCoord.xy / res);
+    float e = 0.055;
+    float h = terrainHeight(p, 1);
+    float hX = terrainHeight(p + vec2(e, 0.0), 1);
+    float hZ = terrainHeight(p + vec2(0.0, e), 1);
+    fragColor = vec4(h, terrainHeight(p, 0), (hX - h) / e, (hZ - h) / e);
+  }
+  `;
+
+  // RGBA = noise cell corners (0,0) (1,0) (0,1) (1,1), tiling every 256 cells
+  const NOISE_BAKE_SRC = `
+  precision highp float;
+  ${HASH_GLSL}
+  out vec4 fragColor;
+
+  float cellHash(vec2 cell) {
+    return hash12(mod(cell + 128.0, 256.0) - 128.0);
+  }
+
+  void main() {
+    vec2 cell = floor(gl_FragCoord.xy);
+    fragColor = vec4(
+      cellHash(cell),
+      cellHash(cell + vec2(1.0, 0.0)),
+      cellHash(cell + vec2(0.0, 1.0)),
+      cellHash(cell + vec2(1.0, 1.0))
+    );
   }
   `;
 
@@ -190,31 +243,21 @@
 
   // Sun / diffused horizon break direction (behind and slightly right of island)
   const vec3 SUN_DIR = vec3(0.32, 0.145, 0.936);
-  ${TERRAIN_GLSL}
-  #if BAKED_TERRAIN
+  ${HASH_GLSL}
+  ${BAKED_NOISE_GLSL}
+  ${FBM_GLSL}
+  ${TERRAIN_BOUNDS_GLSL}
   uniform highp sampler2D u_terrain;
 
-  // Bilinear lookup into the baked heightfield (texelFetch: no float-filtering extension needed)
+  vec4 terrainTexel(vec2 p) {
+    return texture(u_terrain, (p - TERRAIN_MIN) / (TERRAIN_MAX - TERRAIN_MIN));
+  }
+
   float terrainSample(vec2 p, int detail) {
     if (!inIslandBounds(p)) return -4.5;
-    vec2 st = (p - TERRAIN_MIN) / (TERRAIN_MAX - TERRAIN_MIN) * TERRAIN_TEX_RES - 0.5;
-    vec2 cell = floor(st);
-    vec2 f = st - cell;
-    ivec2 last = ivec2(TERRAIN_TEX_RES) - 1;
-    ivec2 a = clamp(ivec2(cell), ivec2(0), last);
-    ivec2 b = clamp(ivec2(cell) + 1, ivec2(0), last);
-    vec2 h00 = texelFetch(u_terrain, a, 0).rg;
-    vec2 h10 = texelFetch(u_terrain, ivec2(b.x, a.y), 0).rg;
-    vec2 h01 = texelFetch(u_terrain, ivec2(a.x, b.y), 0).rg;
-    vec2 h11 = texelFetch(u_terrain, b, 0).rg;
-    vec2 h = mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
-    return detail > 0 ? h.x : h.y;
+    vec4 texel = terrainTexel(p);
+    return detail > 0 ? texel.r : texel.g;
   }
-  #else
-  float terrainSample(vec2 p, int detail) {
-    return terrainHeight(p, detail);
-  }
-  #endif
 
   float islandEnvelope(vec2 p) {
     vec2 q1 = p - vec2(8.2, 23.0);
@@ -238,11 +281,8 @@
   }
 
   vec3 terrainNormal(vec3 p) {
-    float e = 0.055;
-    float hC = terrainHeight(p.xz, 1);
-    float hX = terrainHeight(p.xz + vec2(e, 0.0), 1);
-    float hZ = terrainHeight(p.xz + vec2(0.0, e), 1);
-    return normalize(vec3(hC - hX, e, hC - hZ));
+    vec2 slope = terrainTexel(p.xz).ba;
+    return normalize(vec3(-slope.x, 1.0, -slope.y));
   }
 
   // ---------- Ocean wave heightfield (Gerstner-inspired sharp crests + shoaling) ----------
@@ -776,27 +816,40 @@
     return program;
   }
 
-  // Renders the static island heightfield once into a float texture so the
-  // per-frame march, shadows and depth lookups cost a few texel fetches
-  function bakeTerrain(gl: WebGL2RenderingContext): WebGLTexture | null {
-    if (!gl.getExtension('EXT_color_buffer_float')) return null;
-    const program = buildProgram(gl, BAKE_FRAG_SRC);
-    if (!program) return null;
+  interface TextureSpec {
+    readonly gl: WebGL2RenderingContext;
+    readonly width: number;
+    readonly height: number;
+    readonly format: number;
+    readonly filter: number;
+    readonly wrap: number;
+  }
 
+  function createTexture({ gl, width, height, format, filter, wrap }: TextureSpec): WebGLTexture {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, TERRAIN_TEX.width, TERRAIN_TEX.height);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    return texture;
+  }
 
+  // Renders a static field once into a texture, so per-frame passes only
+  // pay for a texture fetch
+  function bakeTexture(spec: TextureSpec & { readonly fragSrc: string }): WebGLTexture | null {
+    const { gl, width, height, fragSrc } = spec;
+    const program = buildProgram(gl, fragSrc);
+    if (!program) return null;
+
+    const texture = createTexture(spec);
     const framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
     const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     if (complete) {
-      gl.viewport(0, 0, TERRAIN_TEX.width, TERRAIN_TEX.height);
+      gl.viewport(0, 0, width, height);
       gl.useProgram(program);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
@@ -817,6 +870,7 @@
     const gl = canvas.getContext('webgl2', {
       antialias: false,
       alpha: false,
+      depth: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: false,
     });
@@ -834,16 +888,36 @@
     const vao = glCtx.createVertexArray();
     glCtx.bindVertexArray(vao);
 
-    // Falls back to the fully procedural terrain when float targets are missing
-    const terrainTex = bakeTerrain(glCtx);
-    const program = buildProgram(
-      glCtx,
-      `#define BAKED_TERRAIN ${terrainTex ? 1 : 0}\n${FRAG_SRC}`
-    );
-    if (!program) return;
+    // Either extension makes half-float textures renderable
+    glCtx.getExtension('EXT_color_buffer_float');
+    glCtx.getExtension('EXT_color_buffer_half_float');
+    const terrainTex = bakeTexture({
+      gl: glCtx,
+      fragSrc: TERRAIN_BAKE_SRC,
+      ...TERRAIN_TEX,
+      format: glCtx.RGBA16F,
+      filter: glCtx.LINEAR,
+      wrap: glCtx.CLAMP_TO_EDGE,
+    });
+    const noiseTex = bakeTexture({
+      gl: glCtx,
+      fragSrc: NOISE_BAKE_SRC,
+      ...NOISE_TEX,
+      format: glCtx.RGBA8,
+      filter: glCtx.NEAREST,
+      wrap: glCtx.REPEAT,
+    });
+    const program = buildProgram(glCtx, FRAG_SRC);
+    if (!terrainTex || !noiseTex || !program) return;
+
+    [terrainTex, noiseTex].forEach((texture, unit) => {
+      glCtx.activeTexture(glCtx.TEXTURE0 + unit);
+      glCtx.bindTexture(glCtx.TEXTURE_2D, texture);
+    });
 
     glCtx.useProgram(program);
     glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_terrain'), 0);
+    glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_noise'), 1);
     const uRes = glCtx.getUniformLocation(program, 'u_res');
     const uTime = glCtx.getUniformLocation(program, 'u_time');
     const uMouse = glCtx.getUniformLocation(program, 'u_mouse');
@@ -993,6 +1067,7 @@
         glCtx.deleteVertexArray(vao);
         glCtx.deleteProgram(program);
         glCtx.deleteTexture(terrainTex);
+        glCtx.deleteTexture(noiseTex);
       },
       { once: true }
     );
