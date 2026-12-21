@@ -1,10 +1,9 @@
 export const SCALE_STEPS = [1.5, 1.25, 1.0, 0.75] as const;
 
-// ~14 ms per frame on an Apple-silicon GPU at this size; larger screens get a
-// lower scale instead of a slower frame.
+// Larger screens get a lower scale instead of a slower frame.
 export const MAX_RENDER_PIXELS = 2_600_000;
 
-const SLOW_FPS = 40;
+const SLOW_FPS = 50;
 const FAST_FPS = 55;
 const SLOW_WINDOWS_TO_DROP = 2;
 const FAST_WINDOWS_TO_RAISE = 10;
@@ -16,7 +15,7 @@ export interface ScaleState {
   readonly slowWindows: number;
   readonly fastWindows: number;
   readonly raisesLeft: number;
-  readonly fpsBeforeDrop: number | null;
+  readonly beforeDrop: { readonly step: number; readonly fps: number } | null;
   readonly locked: boolean;
 }
 
@@ -25,7 +24,7 @@ export const INITIAL_SCALE_STATE: ScaleState = {
   slowWindows: 0,
   fastWindows: 0,
   raisesLeft: MAX_RAISES,
-  fpsBeforeDrop: null,
+  beforeDrop: null,
   locked: false,
 };
 
@@ -47,36 +46,70 @@ export function renderScaleFor(state: ScaleState, maxScale: number): number {
   return Math.min(stepScale, maxScale);
 }
 
+const hasRaised = (state: ScaleState): boolean => state.raisesLeft < MAX_RAISES;
+
 const resetCounters = (state: ScaleState): ScaleState => ({
   ...state,
   slowWindows: 0,
   fastWindows: 0,
 });
 
+// Frame cost follows pixel count, so a slow device can go straight to the step
+// that should reach FAST_FPS instead of stuttering through each one.
+function dropStepFor({ state, fps, maxScale }: ScaleSample): number {
+  const currentScale = renderScaleFor(state, maxScale);
+  const targetScale = currentScale * Math.sqrt(fps / FAST_FPS);
+  const lastStep = SCALE_STEPS.length - 1;
+  const nextStep = SCALE_STEPS.findIndex((scale) => scale < currentScale);
+  if (nextStep === -1) return state.step;
+  // The step below a failed raise is already known to be fast enough
+  if (hasRaised(state)) return nextStep;
+
+  const targetStep = SCALE_STEPS.findIndex((scale) => scale <= targetScale);
+  return Math.max(nextStep, targetStep === -1 ? lastStep : targetStep);
+}
+
 // A drop that does not raise the frame rate means the browser caps it
 // (Energy Saver, Low Power Mode), so lower resolution only costs sharpness.
-function settleDrop(state: ScaleState, fps: number, fpsBeforeDrop: number): ScaleState {
-  if (fps >= fpsBeforeDrop * MIN_DROP_GAIN) {
-    return { ...resetCounters(state), fpsBeforeDrop: null };
+function settleDrop(
+  state: ScaleState,
+  fps: number,
+  beforeDrop: NonNullable<ScaleState['beforeDrop']>
+): ScaleState {
+  if (fps >= beforeDrop.fps * MIN_DROP_GAIN) {
+    return { ...resetCounters(state), beforeDrop: null };
   }
   return {
     ...resetCounters(state),
-    step: Math.max(0, state.step - 1),
-    fpsBeforeDrop: null,
+    step: beforeDrop.step,
+    beforeDrop: null,
     locked: true,
   };
 }
 
-export function nextScaleState(state: ScaleState, fps: number): ScaleState {
-  if (state.fpsBeforeDrop !== null) {
-    return settleDrop(state, fps, state.fpsBeforeDrop);
+export interface ScaleSample {
+  readonly state: ScaleState;
+  readonly fps: number;
+  readonly maxScale: number;
+}
+
+export function nextScaleState({ state, fps, maxScale }: ScaleSample): ScaleState {
+  if (state.beforeDrop !== null) {
+    return settleDrop(state, fps, state.beforeDrop);
   }
 
   if (fps < SLOW_FPS) {
     const slowWindows = state.slowWindows + 1;
-    const canDrop = !state.locked && state.step < SCALE_STEPS.length - 1;
+    const step = dropStepFor({ state, fps, maxScale });
+    const canDrop = !state.locked && step > state.step;
     if (canDrop && slowWindows >= SLOW_WINDOWS_TO_DROP) {
-      return { ...resetCounters(state), step: state.step + 1, fpsBeforeDrop: fps };
+      return {
+        ...resetCounters(state),
+        step,
+        beforeDrop: { step: state.step, fps },
+        // One failed raise settles it; retrying would keep pulsing the sharpness
+        raisesLeft: hasRaised(state) ? 0 : state.raisesLeft,
+      };
     }
     return { ...state, slowWindows, fastWindows: 0 };
   }

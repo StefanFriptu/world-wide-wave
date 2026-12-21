@@ -9,8 +9,12 @@ import {
   renderScaleFor,
 } from './adaptiveScale';
 
-const feed = (state: ScaleState, fpsWindows: ReadonlyArray<number>): ScaleState =>
-  fpsWindows.reduce(nextScaleState, state);
+const feed = (
+  initial: ScaleState,
+  fpsWindows: ReadonlyArray<number>,
+  maxScale = 1.5
+): ScaleState =>
+  fpsWindows.reduce((state, fps) => nextScaleState({ state, fps, maxScale }), initial);
 
 describe('maxScaleFor', () => {
   it('should cap at 1.5 on small retina screens', () => {
@@ -41,11 +45,25 @@ describe('nextScaleState', () => {
   });
 
   it('should drop after two slow windows', () => {
-    expect(feed(INITIAL_SCALE_STATE, [30, 30]).step).toBe(1);
+    expect(feed(INITIAL_SCALE_STATE, [45, 45]).step).toBe(1);
+  });
+
+  it('should jump straight to the step a very slow device needs', () => {
+    expect(feed(INITIAL_SCALE_STATE, [15, 15]).step).toBe(SCALE_STEPS.length - 1);
+  });
+
+  it('should skip steps that would not lower a capped render scale', () => {
+    const state = feed(INITIAL_SCALE_STATE, [45, 45], 1);
+    expect(renderScaleFor(state, 1)).toBe(0.75);
+  });
+
+  it('should stay put once the lowest scale is reached', () => {
+    const lowest: ScaleState = { ...INITIAL_SCALE_STATE, step: SCALE_STEPS.length - 1 };
+    expect(feed(lowest, [20, 20, 20]).step).toBe(SCALE_STEPS.length - 1);
   });
 
   it('should keep a drop that raises the frame rate', () => {
-    const state = feed(INITIAL_SCALE_STATE, [30, 30, 45]);
+    const state = feed(INITIAL_SCALE_STATE, [45, 45, 58]);
     expect(state.step).toBe(1);
     expect(state.locked).toBe(false);
   });
@@ -63,10 +81,18 @@ describe('nextScaleState', () => {
   });
 
   it('should step back up after sustained fast frames', () => {
-    const dropped = feed(INITIAL_SCALE_STATE, [30, 30, 50]);
+    const dropped = feed(INITIAL_SCALE_STATE, [45, 45, 58]);
     const recovered = feed(dropped, Array.from({ length: 10 }, () => 60));
     expect(recovered.step).toBe(0);
     expect(recovered.raisesLeft).toBe(2);
+  });
+
+  it('should settle one step down for good after a failed raise', () => {
+    const fast = Array.from({ length: 10 }, () => 60);
+    const lowest = feed(INITIAL_SCALE_STATE, [20, 20, 60]);
+    const failedRaise = feed(lowest, [...fast, 30, 30, 60]);
+    expect(failedRaise.step).toBe(lowest.step);
+    expect(feed(failedRaise, [...fast, ...fast]).step).toBe(lowest.step);
   });
 
   it('should stop raising once raises run out', () => {
