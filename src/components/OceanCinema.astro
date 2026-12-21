@@ -13,6 +13,13 @@
 </div>
 
 <script>
+  import {
+    INITIAL_SCALE_STATE,
+    maxScaleFor,
+    nextScaleState,
+    renderScaleFor,
+  } from './_internal/adaptiveScale';
+
   const VERT_SRC = `
   precision highp float;
   const vec2 verts[3] = vec2[3](
@@ -27,7 +34,6 @@
 
   const GLSL_VERSION = '#version 300 es';
   const TERRAIN_TEX = { width: 1120, height: 720 } as const;
-  const SCALE_FALLBACKS = [1.0, 0.75, 0.5] as const;
 
   // Noise + static island heightfield, shared by the one-off bake pass and the scene
   const TERRAIN_GLSL = `
@@ -844,7 +850,7 @@
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    let renderScale = Math.min(window.devicePixelRatio || 1, 1.5);
+    let scaleState = INITIAL_SCALE_STATE;
     let width = 1;
     let height = 1;
     let rafId = 0;
@@ -854,19 +860,36 @@
     const mouseTarget = { x: 0.5, y: 0.5 };
     const mouseSmooth = { x: 0.5, y: 0.5 };
 
-    // FPS monitor to gracefully drop DPR scale to 1.0, then below, if frame times struggle
+    // Adaptive resolution: skip warm-up frames after a resize or resume, then
+    // feed each window's average FPS to nextScaleState
+    const WARMUP_FRAMES = 45;
+    const WINDOW_FRAMES = 30;
+    let warmupLeft = WARMUP_FRAMES;
     let frameTimes = 0;
     let frameCount = 0;
+
+    function resetSampling() {
+      warmupLeft = WARMUP_FRAMES;
+      frameTimes = 0;
+      frameCount = 0;
+    }
     const startTime = performance.now() - 4800; // start mid-swell for instant drama
     let lastNow = performance.now();
 
     function resize() {
       const rect = wrapEl.getBoundingClientRect();
+      const maxScale = maxScaleFor({
+        cssWidth: rect.width,
+        cssHeight: rect.height,
+        dpr: window.devicePixelRatio || 1,
+      });
+      const renderScale = renderScaleFor(scaleState, maxScale);
       width = Math.max(1, Math.floor(rect.width * renderScale));
       height = Math.max(1, Math.floor(rect.height * renderScale));
       canvasEl.width = width;
       canvasEl.height = height;
       glCtx.viewport(0, 0, width, height);
+      resetSampling();
     }
 
     function drawFrame(now: number) {
@@ -888,18 +911,19 @@
       if (!visible || !tabVisible) return;
 
       const frameMs = now - lastNow;
-      const lowerScale = SCALE_FALLBACKS.find((scale) => scale < renderScale);
-      if (lowerScale !== undefined && frameMs > 0 && frameMs < 250) {
+      if (warmupLeft > 0) {
+        warmupLeft -= 1;
+      } else if (frameMs > 0 && frameMs < 250) {
         frameTimes += frameMs;
         frameCount += 1;
-        if (frameCount >= 30) {
-          const avgFps = 1000 / (frameTimes / frameCount);
-          if (avgFps < 40) {
-            renderScale = lowerScale;
-            resize();
-          }
+        if (frameCount >= WINDOW_FRAMES) {
+          const previousStep = scaleState.step;
+          scaleState = nextScaleState(scaleState, 1000 / (frameTimes / frameCount));
           frameTimes = 0;
           frameCount = 0;
+          if (scaleState.step !== previousStep) {
+            resize();
+          }
         }
       }
 
@@ -923,6 +947,7 @@
       tabVisible = !document.hidden;
       if (tabVisible && visible && !reducedMotion) {
         lastNow = performance.now();
+        resetSampling();
         cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(loop);
       } else {
@@ -935,6 +960,7 @@
         visible = entries.some((e) => e.isIntersecting);
         if (visible && tabVisible && !reducedMotion) {
           lastNow = performance.now();
+          resetSampling();
           cancelAnimationFrame(rafId);
           rafId = requestAnimationFrame(loop);
         } else {
