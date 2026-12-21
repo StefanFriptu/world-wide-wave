@@ -32,12 +32,67 @@
   }
   `;
 
+  // Camera state is constant across a frame, so it is worked out per vertex
+  const CAMERA_VERT_SRC = `
+  precision highp float;
+  uniform vec2 u_res;
+  uniform float u_time;
+  uniform vec2 u_mouse;
+
+  flat out vec3 v_ro;
+  flat out vec3 v_fwd;
+  flat out vec3 v_right;
+  flat out vec3 v_up;
+  flat out float v_seaHalfWidth;
+
+  const vec2 verts[3] = vec2[3](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+  );
+
+  void main() {
+    float t = u_time;
+    // Slow, heavy cinematic boat/headland drift + subtle damped mouse parallax
+    float swellBob = sin(t * 0.42) * 0.12 + sin(t * 0.21 + 1.2) * 0.06;
+    v_ro = vec3(
+      -2.2 + sin(t * 0.13) * 0.38 + (u_mouse.x - 0.5) * 1.15,
+      2.35 + swellBob + (u_mouse.y - 0.5) * 0.35,
+      -8.5 + cos(t * 0.11) * 0.42
+    );
+
+    // Frame main semi-rocky island in right-center; keep left water calm & open for minimal type
+    vec3 target = vec3(
+      2.8 + (u_mouse.x - 0.5) * 0.8,
+      1.65 + (u_mouse.y - 0.5) * 0.3,
+      19.5
+    );
+
+    v_fwd = normalize(target - v_ro);
+    vec3 worldUp = vec3(0.0, 1.0, 0.0);
+    vec3 right = normalize(cross(worldUp, v_fwd));
+    vec3 up = cross(v_fwd, right);
+
+    // Tiny horizon roll (< 0.006 rad) for organic handheld/vessel feel
+    float roll = sin(t * 0.27) * 0.0055;
+    v_right = right * cos(roll) + up * sin(roll);
+    v_up = -right * sin(roll) + up * cos(roll);
+
+    // Widest sideways slope of any view ray, with room for pitch and roll
+    vec2 halfView = 0.5 * u_res / min(u_res.x, u_res.y);
+    v_seaHalfWidth = (halfView.x + 0.006 * halfView.y) / (1.62 - 0.06 * halfView.y) + 0.01;
+
+    gl_Position = vec4(verts[gl_VertexID], 0.0, 1.0);
+  }
+  `;
+
   const GLSL_VERSION = '#version 300 es';
   const TERRAIN_TEX = { width: 1680, height: 1080 } as const;
   const NOISE_TEX = { width: 256, height: 256 } as const;
   const FBM_TEX = { width: 2048, height: 2048 } as const;
   // Noise-space width covered by FBM_TEX before it mirrors
   const FBM_SPAN = 32;
+  const SEA_TEX = { width: 512, height: 768 } as const;
 
   const HASH_GLSL = `
   // ---------- Fast deterministic hashing & value noise ----------
@@ -240,23 +295,159 @@
   }
   `;
 
+  // ---------- Ocean wave heightfield (Gerstner-inspired sharp crests + shoaling) ----------
+  // The three longest octaves carry the shape and are drawn once per frame into
+  // a map around the camera; shorter octaves only shade and are added per pixel
+  const SEA_GLSL = `
+  const float FAR_DIST = 190.0;
+  const float SEA_NEAR = 0.6;
+  const float SEA_LOG_SPAN = log(FAR_DIST / SEA_NEAR);
+  const int SEA_MAP_OCTAVES = 3;
+
+  float islandEnvelope(vec2 p) {
+    vec2 q1 = p - vec2(8.2, 23.0);
+    vec2 r1 = mat2(0.93, -0.36, 0.36, 0.93) * q1;
+    vec2 e1 = r1 / vec2(17.5, 11.5);
+    float m1 = max(0.0, 1.0 - dot(e1, e1));
+
+    vec2 q2 = p - vec2(-0.4, 20.6);
+    vec2 e2 = q2 / vec2(8.5, 6.5);
+    float m2 = max(0.0, 1.0 - dot(e2, e2));
+
+    vec2 q3 = p - vec2(-5.2, 20.0);
+    vec2 e3 = q3 / vec2(4.0, 3.6);
+    float m3 = max(0.0, 1.0 - dot(e3, e3));
+
+    vec2 q4 = p - vec2(4.4, 16.5);
+    vec2 e4 = q4 / vec2(16.5, 6.8);
+    float reef = max(0.0, 1.0 - dot(e4, e4));
+
+    return max(max(m1 * 1.05, m2 * 0.62), max(m3 * 0.85, reef * 0.16));
+  }
+
+  float seaOctave(vec2 uv, float choppy) {
+    uv += noise(uv) * 0.92;
+    vec2 s = sin(uv);
+    vec2 swv = sqrt(max(vec2(0.0), 1.0 - s * s));
+    vec2 wv = mix(1.0 - abs(s), swv, 1.0 - abs(s));
+    return pow(max(0.0, 1.0 - pow(wv.x * wv.y, 0.65)), choppy);
+  }
+
+  const mat2 SEA_MAT = mat2(1.62, 1.18, -1.18, 1.62);
+
+  // Octave n has wavelength SEA_BASE_WAVELENGTH / SEA_OCTAVE_GAIN^n
+  // (2π / 0.145, and 1.88 freq × 2.0 SEA_MAT scale per octave)
+  const float SEA_BASE_WAVELENGTH = 43.3;
+  const float SEA_OCTAVE_GAIN = 3.77;
+
+  // Cheap smooth shoreline depth estimate for shoaling & refraction
+  float seaShoreFactor(vec2 p) {
+    float rockRough = -3.8 + islandEnvelope(p) * 6.0;
+    return 1.0 - smoothstep(0.25, 3.8, max(0.0, -rockRough));
+  }
+
+  float seaFilterWidth(float dist) {
+    return 0.02 + dist * dist * 0.00038;
+  }
+
+  // Sums octaves [first, last). A fractional last fades its octave in, so LOD never pops
+  float seaOctaves(vec2 p, float t, float shoreFactor, int first, float last) {
+    // Slight phase compression/bending as swells approach the island headland
+    float freq = 0.145;
+    float amp = 0.66;
+    float choppy = 3.2;
+
+    // Swells roll predominantly toward the camera-left / onto the rocky shore (+X, -Z oblique)
+    vec2 dirDrift = vec2(-0.34, 0.94);
+    vec2 uv = p * vec2(0.76, 1.0) + dirDrift * t * 1.15;
+
+    // Bend wave phase subtly around shallow shelf
+    uv += vec2(0.0, shoreFactor * 0.72);
+
+    float h = 0.0;
+    float speed = 0.88;
+
+    for (int i = 0; i < 8; i++) {
+      float weight = clamp(last - float(i), 0.0, 1.0);
+      if (weight <= 0.0) break;
+      if (i >= first) {
+        float d = seaOctave((uv + t * speed * vec2(0.45, 0.88)) * freq, choppy);
+        d += seaOctave((uv - t * speed * vec2(0.62, 0.35)) * freq, choppy);
+        h += d * amp * weight;
+      }
+      uv *= SEA_MAT;
+      freq *= 1.88;
+      amp *= 0.235;
+      choppy = mix(choppy, 1.0, 0.22);
+      speed *= 1.14;
+    }
+    return h;
+  }
+  `;
+
+  // One column per view direction, one row per log-spaced ground distance
+  const SEA_FRAG_SRC = `
+  precision highp float;
+  uniform float u_time;
+
+  flat in vec3 v_ro;
+  flat in vec3 v_fwd;
+  flat in float v_seaHalfWidth;
+
+  out vec4 fragColor;
+
+  ${BAKED_NOISE_GLSL}
+  ${SEA_GLSL}
+
+  float mapHeight(vec2 p, float shoreFactor) {
+    // Center roughly around y = 0
+    float h = seaOctaves(p, u_time, shoreFactor, 0, float(SEA_MAP_OCTAVES)) - 0.82;
+    // Shoaling amplification right before hitting the rocks
+    return h + shoreFactor * smoothstep(-0.3, 0.85, h) * 0.36;
+  }
+
+  void main() {
+    vec2 st = gl_FragCoord.xy / vec2(${SEA_TEX.width}.0, ${SEA_TEX.height}.0);
+    float dist = SEA_NEAR * exp(st.y * SEA_LOG_SPAN);
+    vec2 ahead = normalize(v_fwd.xz);
+    vec2 side = vec2(ahead.y, -ahead.x);
+    vec2 p = v_ro.xz + normalize(ahead + side * (st.x * 2.0 - 1.0) * v_seaHalfWidth) * dist;
+
+    float eps = seaFilterWidth(dist);
+    vec2 pX = p + vec2(eps, 0.0);
+    vec2 pZ = p + vec2(0.0, eps);
+    float shoreFactor = seaShoreFactor(p);
+    float h = mapHeight(p, shoreFactor);
+    float hX = mapHeight(pX, seaShoreFactor(pX));
+    float hZ = mapHeight(pZ, seaShoreFactor(pZ));
+
+    // Shoaling also lifts the shorter octaves added per pixel
+    float k = clamp((h + 0.3) / 1.15, 0.0, 1.0);
+    float gain = 1.0 + shoreFactor * 0.36 * 6.0 * k * (1.0 - k) / 1.15;
+    fragColor = vec4(h, (hX - h) / eps, (hZ - h) / eps, gain);
+  }
+  `;
+
   const FRAG_SRC = `
   precision highp float;
 
   uniform vec2 u_res;
   uniform float u_time;
-  uniform vec2 u_mouse;
+
+  flat in vec3 v_ro;
+  flat in vec3 v_fwd;
+  flat in vec3 v_right;
+  flat in vec3 v_up;
+  flat in float v_seaHalfWidth;
 
   out vec4 fragColor;
 
-  const float PI = 3.14159265359;
   const float SEA_MAX_H = 1.48;
   const float SEA_MIN_H = -0.9;
   // Measured extent of rock rising above SEA_MIN_H (peak 2.15); re-measure
   // from the baked heightfield whenever terrainHeight changes
   const vec3 ROCK_MIN = vec3(-7.0, SEA_MIN_H, 15.5);
   const vec3 ROCK_MAX = vec3(17.0, 2.3, 30.0);
-  const float FAR_DIST = 190.0;
 
   // Sun / diffused horizon break direction (behind and slightly right of island)
   const vec3 SUN_DIR = vec3(0.32, 0.145, 0.936);
@@ -289,114 +480,46 @@
     return detail > 0 ? texel.r : texel.g;
   }
 
-  float islandEnvelope(vec2 p) {
-    vec2 q1 = p - vec2(8.2, 23.0);
-    vec2 r1 = mat2(0.93, -0.36, 0.36, 0.93) * q1;
-    vec2 e1 = r1 / vec2(17.5, 11.5);
-    float m1 = max(0.0, 1.0 - dot(e1, e1));
-
-    vec2 q2 = p - vec2(-0.4, 20.6);
-    vec2 e2 = q2 / vec2(8.5, 6.5);
-    float m2 = max(0.0, 1.0 - dot(e2, e2));
-
-    vec2 q3 = p - vec2(-5.2, 20.0);
-    vec2 e3 = q3 / vec2(4.0, 3.6);
-    float m3 = max(0.0, 1.0 - dot(e3, e3));
-
-    vec2 q4 = p - vec2(4.4, 16.5);
-    vec2 e4 = q4 / vec2(16.5, 6.8);
-    float reef = max(0.0, 1.0 - dot(e4, e4));
-
-    return max(max(m1 * 1.05, m2 * 0.62), max(m3 * 0.85, reef * 0.16));
-  }
-
   vec3 terrainNormal(vec3 p) {
     vec2 slope = terrainTexel(p.xz).ba;
     return normalize(vec3(-slope.x, 1.0, -slope.y));
   }
 
-  // ---------- Ocean wave heightfield (Gerstner-inspired sharp crests + shoaling) ----------
-  float seaOctave(vec2 uv, float choppy) {
-    uv += noise(uv) * 0.92;
-    vec2 wv = 1.0 - abs(sin(uv));
-    vec2 swv = abs(cos(uv));
-    wv = mix(wv, swv, wv);
-    return pow(max(0.0, 1.0 - pow(wv.x * wv.y, 0.65)), choppy);
+  ${SEA_GLSL}
+  uniform highp sampler2D u_sea;
+
+  // Sea map column for a view ray; constant along the ray
+  float seaColumn(vec3 rd) {
+    vec2 ahead = normalize(v_fwd.xz);
+    vec2 side = vec2(ahead.y, -ahead.x);
+    return 0.5 + 0.5 * dot(rd.xz, side) / (dot(rd.xz, ahead) * v_seaHalfWidth);
   }
 
-  const mat2 SEA_MAT = mat2(1.62, 1.18, -1.18, 1.62);
-
-  // Octave n has wavelength SEA_BASE_WAVELENGTH / SEA_OCTAVE_GAIN^n
-  // (2π / 0.145, and 1.88 freq × 2.0 SEA_MAT scale per octave)
-  const float SEA_BASE_WAVELENGTH = 43.3;
-  const float SEA_OCTAVE_GAIN = 3.77;
-
-  // Fractional octave count: the last octave fades in, so LOD never pops
-  float oceanMap(vec2 p, float t, float octaves, out float shoreFactor) {
-    // Cheap smooth shoreline depth estimate for shoaling & refraction
-    float env = islandEnvelope(p);
-    float rockRough = -3.8 + env * 6.0;
-    float depth = max(0.0, -rockRough);
-    shoreFactor = 1.0 - smoothstep(0.25, 3.8, depth);
-
-    // Slight phase compression/bending as swells approach the island headland
-    float freq = 0.145;
-    float amp = 0.66;
-    float choppy = 3.2;
-
-    // Swells roll predominantly toward the camera-left / onto the rocky shore (+X, -Z oblique)
-    vec2 dirDrift = vec2(-0.34, 0.94);
-    vec2 uv = p * vec2(0.76, 1.0) + dirDrift * t * 1.15;
-
-    // Bend wave phase subtly around shallow shelf
-    uv += vec2(0.0, shoreFactor * 0.72);
-
-    float h = 0.0;
-    float d;
-    float speed = 0.88;
-
-    for (int i = 0; i < 8; i++) {
-      float weight = clamp(octaves - float(i), 0.0, 1.0);
-      if (weight <= 0.0) break;
-      d = seaOctave((uv + t * speed * vec2(0.45, 0.88)) * freq, choppy);
-      d += seaOctave((uv - t * speed * vec2(0.62, 0.35)) * freq, choppy);
-      h += d * amp * weight;
-      uv *= SEA_MAT;
-      freq *= 1.88;
-      amp *= 0.235;
-      choppy = mix(choppy, 1.0, 0.22);
-      speed *= 1.14;
-    }
-
-    // Center roughly around y = 0
-    h = h - 0.82;
-
-    // Shoaling amplification right before hitting the rocks
-    float swellLift = shoreFactor * smoothstep(-0.3, 0.85, h) * 0.36;
-    return h + swellLift;
-  }
-
-  float oceanHeightFast(vec2 p, float t) {
-    float sf;
-    return oceanMap(p, t, 3.0, sf);
+  // R = height, GB = slope, A = shoaling gain at a ground distance from the camera
+  vec4 seaSample(float column, float groundDist) {
+    return texture(u_sea, vec2(column, log(max(groundDist, SEA_NEAR) / SEA_NEAR) / SEA_LOG_SPAN));
   }
 
   // footprint: width of one pixel on the sea surface. Octaves shorter than two
   // filter widths only add sub-pixel speckle, so they are skipped
-  vec3 oceanNormal(vec2 p, float t, float dist, float footprint, out float shoreFactor, out float waveH) {
-    float eps = 0.02 + dist * dist * 0.00038;
+  vec3 oceanNormal(vec4 sea, vec2 p, float t, float dist, float footprint, float shoreFactor, out float waveH) {
+    float eps = seaFilterWidth(dist);
     float filterWidth = max(eps, footprint);
     float octaves = clamp(
       log2(SEA_BASE_WAVELENGTH / (2.0 * filterWidth)) / log2(SEA_OCTAVE_GAIN) + 1.0,
-      3.0,
+      float(SEA_MAP_OCTAVES),
       8.0
     );
-    float hC = oceanMap(p, t, octaves, shoreFactor);
-    float dummy;
-    float hX = oceanMap(p + vec2(eps, 0.0), t, octaves, dummy);
-    float hZ = oceanMap(p + vec2(0.0, eps), t, octaves, dummy);
-    waveH = hC;
-    return normalize(vec3(hC - hX, eps, hC - hZ));
+    waveH = sea.r;
+    vec2 slope = sea.gb;
+    if (octaves > float(SEA_MAP_OCTAVES)) {
+      float hC = seaOctaves(p, t, shoreFactor, SEA_MAP_OCTAVES, octaves);
+      float hX = seaOctaves(p + vec2(eps, 0.0), t, shoreFactor, SEA_MAP_OCTAVES, octaves);
+      float hZ = seaOctaves(p + vec2(0.0, eps), t, shoreFactor, SEA_MAP_OCTAVES, octaves);
+      waveH += hC * sea.a;
+      slope += (vec2(hX, hZ) - hC) / eps * sea.a;
+    }
+    return normalize(vec3(-slope.x, 1.0, -slope.y));
   }
 
   // ---------- Atmospheric moody overcast coastal sky ----------
@@ -507,7 +630,7 @@
   }
 
   // ---------- Ocean surface raymarch (analytical top-plane skip) ----------
-  float marchOcean(vec3 ro, vec3 rd, float maxT) {
+  float marchOcean(vec3 ro, vec3 rd, float column, float groundRate, float maxT) {
     if (rd.y >= 0.045) return -1.0;
     // From above the tallest crest, only a downward ray can meet the sea
     if (rd.y >= 0.0 && ro.y > SEA_MAX_H) return -1.0;
@@ -524,9 +647,7 @@
 
     for (int i = 0; i < 52; i++) {
       if (t > maxT) break;
-      vec3 p = ro + rd * t;
-      float h = oceanHeightFast(p.xz, u_time);
-      float diff = p.y - h;
+      float diff = ro.y + rd.y * t - seaSample(column, t * groundRate).r;
       if (diff <= 0.0) {
         // Bracketed sign-change bisection, then one secant step so the hit
         // lands on the surface instead of snapping to the far sample
@@ -536,8 +657,7 @@
         float diffHi = diff;
         for (int j = 0; j < 6; j++) {
           float mid = 0.5 * (lo + hi);
-          vec3 mp = ro + rd * mid;
-          float midDiff = mp.y - oceanHeightFast(mp.xz, u_time);
+          float midDiff = ro.y + rd.y * mid - seaSample(column, mid * groundRate).r;
           if (midDiff <= 0.0) {
             hi = mid;
             diffHi = midDiff;
@@ -579,38 +699,16 @@
     float t = u_time;
     vec3 sun = normalize(SUN_DIR);
 
-    // Slow, heavy cinematic boat/headland drift + subtle damped mouse parallax
-    float swellBob = sin(t * 0.42) * 0.12 + sin(t * 0.21 + 1.2) * 0.06;
-    vec3 ro = vec3(
-      -2.2 + sin(t * 0.13) * 0.38 + (u_mouse.x - 0.5) * 1.15,
-      2.35 + swellBob + (u_mouse.y - 0.5) * 0.35,
-      -8.5 + cos(t * 0.11) * 0.42
-    );
-
-    // Frame main semi-rocky island in right-center; keep left water calm & open for minimal type
-    vec3 target = vec3(
-      2.8 + (u_mouse.x - 0.5) * 0.8,
-      1.65 + (u_mouse.y - 0.5) * 0.3,
-      19.5
-    );
-
-    vec3 fwd = normalize(target - ro);
-    vec3 worldUp = vec3(0.0, 1.0, 0.0);
-    vec3 right = normalize(cross(worldUp, fwd));
-    vec3 up = cross(fwd, right);
-
-    // Tiny horizon roll (< 0.006 rad) for organic handheld/vessel feel
-    float roll = sin(t * 0.27) * 0.0055;
-    vec3 rRoll = right * cos(roll) + up * sin(roll);
-    vec3 uRoll = -right * sin(roll) + up * cos(roll);
-
     // 35mm-ish natural field of view
-    vec3 rd = normalize(fwd * 1.62 + rRoll * uv.x + uRoll * uv.y);
+    vec3 ro = v_ro;
+    vec3 rd = normalize(v_fwd * 1.62 + v_right * uv.x + v_up * uv.y);
 
     // Intersect both ocean and island
     float tLand = marchTerrain(ro, rd, 48.0);
     float maxOceanT = (tLand > 0.0) ? min(tLand + 1.5, FAR_DIST) : FAR_DIST;
-    float tSea = marchOcean(ro, rd, maxOceanT);
+    float column = seaColumn(rd);
+    float groundRate = length(rd.xz);
+    float tSea = marchOcean(ro, rd, column, groundRate, maxOceanT);
 
     bool hitLand = (tLand > 0.0) && (tSea < 0.0 || tLand < tSea);
     bool hitSea = (tSea > 0.0) && !hitLand;
@@ -637,7 +735,7 @@
       float strata = 0.5 + 0.5 * sin(p.y * 4.4 + macroRock * 5.8);
 
       // Wet shoreline zone driven by live wave surge
-      float waveHere = oceanHeightFast(p.xz, t);
+      float waveHere = seaSample(column, tLand * groundRate).r;
       float surgeZone = smoothstep(1.05, -0.05, p.y - max(0.0, waveHere) - 0.1 * fineRock);
 
       // Rich dark volcanic basalt rock with deep crevices
@@ -695,10 +793,11 @@
       vec3 landCol = col;
       if (hitSea) distHit = tSea;
       vec3 p = ro + rd * tSea;
-      float shoreFactor;
+      float shoreFactor = seaShoreFactor(p.xz);
       float waveH;
       float footprint = tSea * pixelAngle / max(-rd.y, 0.12);
-      vec3 n = oceanNormal(p.xz, t, tSea, footprint, shoreFactor, waveH);
+      vec4 sea = seaSample(column, tSea * groundRate);
+      vec3 n = oceanNormal(sea, p.xz, t, tSea, footprint, shoreFactor, waveH);
 
       // Preserve crisp wave ripples farther out
       float distFade = exp(-tSea * 0.0085);
@@ -829,8 +928,12 @@
     return shader;
   }
 
-  function buildProgram(gl: WebGL2RenderingContext, fragSrc: string): WebGLProgram | null {
-    const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+  function buildProgram(
+    gl: WebGL2RenderingContext,
+    fragSrc: string,
+    vertSrc: string = VERT_SRC
+  ): WebGLProgram | null {
+    const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
     const program = gl.createProgram();
     if (!vs || !fs || !program) return null;
@@ -904,6 +1007,41 @@
     return null;
   }
 
+  interface FrameState {
+    readonly width: number;
+    readonly height: number;
+    readonly time: number;
+    readonly mouseX: number;
+    readonly mouseY: number;
+  }
+
+  // Binds a per-frame program to its texture units and returns its draw call
+  function createPass({
+    gl,
+    program,
+    samplers,
+  }: {
+    readonly gl: WebGL2RenderingContext;
+    readonly program: WebGLProgram;
+    readonly samplers: ReadonlyArray<string>;
+  }): (frame: FrameState) => void {
+    gl.useProgram(program);
+    samplers.forEach((name, unit) => {
+      gl.uniform1i(gl.getUniformLocation(program, name), unit);
+    });
+    const uRes = gl.getUniformLocation(program, 'u_res');
+    const uTime = gl.getUniformLocation(program, 'u_time');
+    const uMouse = gl.getUniformLocation(program, 'u_mouse');
+
+    return ({ width, height, time, mouseX, mouseY }) => {
+      gl.useProgram(program);
+      gl.uniform2f(uRes, width, height);
+      gl.uniform1f(uTime, time);
+      gl.uniform2f(uMouse, mouseX, mouseY);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+  }
+
   function initOceanCinema() {
     const wrap = document.getElementById('ocean-cinema-wrap');
     const canvas = document.getElementById('ocean-gl-canvas');
@@ -958,21 +1096,35 @@
       wrap: glCtx.MIRRORED_REPEAT,
       mipmapped: true,
     });
-    const program = buildProgram(glCtx, FRAG_SRC);
-    if (!terrainTex || !noiseTex || !fbmTex || !program) return;
+    const seaProgram = buildProgram(glCtx, SEA_FRAG_SRC, CAMERA_VERT_SRC);
+    const program = buildProgram(glCtx, FRAG_SRC, CAMERA_VERT_SRC);
+    if (!terrainTex || !noiseTex || !fbmTex || !seaProgram || !program) return;
 
-    [terrainTex, noiseTex, fbmTex].forEach((texture, unit) => {
+    const seaTex = createTexture({
+      gl: glCtx,
+      ...SEA_TEX,
+      format: glCtx.RGBA16F,
+      filter: glCtx.LINEAR,
+      wrap: glCtx.CLAMP_TO_EDGE,
+    });
+    const seaTarget = glCtx.createFramebuffer();
+    glCtx.bindFramebuffer(glCtx.FRAMEBUFFER, seaTarget);
+    glCtx.framebufferTexture2D(
+      glCtx.FRAMEBUFFER,
+      glCtx.COLOR_ATTACHMENT0,
+      glCtx.TEXTURE_2D,
+      seaTex,
+      0
+    );
+
+    const textures = [terrainTex, noiseTex, fbmTex, seaTex] as const;
+    textures.forEach((texture, unit) => {
       glCtx.activeTexture(glCtx.TEXTURE0 + unit);
       glCtx.bindTexture(glCtx.TEXTURE_2D, texture);
     });
-
-    glCtx.useProgram(program);
-    glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_terrain'), 0);
-    glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_noise'), 1);
-    glCtx.uniform1i(glCtx.getUniformLocation(program, 'u_fbm'), 2);
-    const uRes = glCtx.getUniformLocation(program, 'u_res');
-    const uTime = glCtx.getUniformLocation(program, 'u_time');
-    const uMouse = glCtx.getUniformLocation(program, 'u_mouse');
+    const samplers = ['u_terrain', 'u_noise', 'u_fbm', 'u_sea'] as const;
+    const drawSea = createPass({ gl: glCtx, program: seaProgram, samplers });
+    const drawScene = createPass({ gl: glCtx, program, samplers });
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -983,6 +1135,7 @@
     let visible = true;
     let tabVisible = !document.hidden;
 
+    const SEA_ATTACHMENTS = [glCtx.COLOR_ATTACHMENT0];
     const mouseTarget = { x: 0.5, y: 0.5 };
     const mouseSmooth = { x: 0.5, y: 0.5 };
 
@@ -1014,7 +1167,6 @@
       height = Math.max(1, Math.floor(rect.height * renderScale));
       canvasEl.width = width;
       canvasEl.height = height;
-      glCtx.viewport(0, 0, width, height);
       resetSampling();
     }
 
@@ -1027,10 +1179,23 @@
       mouseSmooth.x += (mouseTarget.x - mouseSmooth.x) * lerp;
       mouseSmooth.y += (mouseTarget.y - mouseSmooth.y) * lerp;
 
-      glCtx.uniform2f(uRes, width, height);
-      glCtx.uniform1f(uTime, (now - startTime) * 0.001);
-      glCtx.uniform2f(uMouse, mouseSmooth.x, mouseSmooth.y);
-      glCtx.drawArrays(glCtx.TRIANGLES, 0, 3);
+      const frame: FrameState = {
+        width,
+        height,
+        time: (now - startTime) * 0.001,
+        mouseX: mouseSmooth.x,
+        mouseY: mouseSmooth.y,
+      };
+
+      glCtx.bindFramebuffer(glCtx.FRAMEBUFFER, seaTarget);
+      // Nothing from the last frame is reused; saves tile-based GPUs a reload
+      glCtx.invalidateFramebuffer(glCtx.FRAMEBUFFER, SEA_ATTACHMENTS);
+      glCtx.viewport(0, 0, SEA_TEX.width, SEA_TEX.height);
+      drawSea(frame);
+
+      glCtx.bindFramebuffer(glCtx.FRAMEBUFFER, null);
+      glCtx.viewport(0, 0, width, height);
+      drawScene(frame);
     }
 
     function loop(now: number) {
@@ -1117,10 +1282,10 @@
         document.removeEventListener('visibilitychange', onVisibility);
         observer.disconnect();
         glCtx.deleteVertexArray(vao);
+        glCtx.deleteFramebuffer(seaTarget);
+        glCtx.deleteProgram(seaProgram);
         glCtx.deleteProgram(program);
-        glCtx.deleteTexture(terrainTex);
-        glCtx.deleteTexture(noiseTex);
-        glCtx.deleteTexture(fbmTex);
+        textures.forEach((texture) => glCtx.deleteTexture(texture));
       },
       { once: true }
     );
